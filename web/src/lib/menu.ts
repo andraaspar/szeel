@@ -18,7 +18,6 @@ export interface MenuActions {
   formatScene(): void
   addPath(): void
   setOverlay(on: boolean): void
-  setHidden(on: boolean): void
   zoomIn(): void
   zoomOut(): void
   fit(): void
@@ -33,7 +32,6 @@ export interface MenuState {
   canRedo: boolean
   exportScale: number
   showOverlay: boolean
-  showHidden: boolean
 }
 
 /** Handles to the items whose state changes, so they can be updated in place. */
@@ -66,10 +64,6 @@ export async function installMenu(
     text: 'Overlay',
     accelerator: 'CmdOrCtrl+Shift+L',
     action: () => (actions.setOverlay(!state?.showOverlay), resync()),
-  })
-  const hiddenItem = await CheckMenuItem.new({
-    text: 'Masks and Defs',
-    action: () => (actions.setHidden(!state?.showHidden), resync()),
   })
 
   const menu = await Menu.new({
@@ -106,7 +100,6 @@ export async function installMenu(
         text: 'View',
         items: [
           overlayItem,
-          hiddenItem,
           await sep(),
           await item('Zoom In', actions.zoomIn, 'CmdOrCtrl+='),
           await item('Zoom Out', actions.zoomOut, 'CmdOrCtrl+-'),
@@ -140,8 +133,6 @@ export async function installMenu(
       redoItem.setEnabled(next.canRedo),
       ...scaleItems.map((it, i) => it.setChecked(EXPORT_SCALES[i] === next.exportScale)),
       overlayItem.setChecked(next.showOverlay),
-      hiddenItem.setChecked(next.showHidden),
-      hiddenItem.setEnabled(next.showOverlay),
     ])
     if (shownRecent?.join('\n') === next.recent.join('\n')) return
     shownRecent = next.recent

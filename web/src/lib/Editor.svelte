@@ -94,8 +94,8 @@
           memory.anchor = sel.anchor
           memory.head = sel.head
         }
-        // Typed edits report the cursor through the document, after the text.
-        if (u.selectionSet && !u.docChanged && !u.transactions.some((t) => t.annotation(remote))) {
+        // Only the user moving the cursor selects in the scene; not edits, nor `select` from elsewhere.
+        if (u.selectionSet && !u.docChanged && u.transactions.some((t) => t.isUserEvent('select') && !t.annotation(remote))) {
           doc.cursorMoved(u.state.selection.main.head)
         }
       }),

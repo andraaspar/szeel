@@ -33,6 +33,32 @@ export interface PathInfo {
   points: PointInfo[]
   /** Bézier segments: x0 y0 x1 y1 x2 y2 x3 y3. */
   curves: number[][]
+  gradients: GradientInfo[]
+}
+
+/** Where a gradient sits on its path. */
+export interface GradientInfo {
+  t: number
+  /** The point it runs out from and its unit direction; null where the path has no side at `t`. */
+  origin: [number, number] | null
+  dir: [number, number] | null
+  /** Stop distances, in file order. */
+  stops: number[]
+}
+
+export type ElementKind = 'path' | 'loop' | 'group' | 'defs' | 'mask' | 'unmask' | 'use'
+
+/** An element as it stands in the file. */
+export interface Element {
+  kind: ElementKind
+  id: string | null
+  /** For a `use`, the id it draws. */
+  target: string | null
+  /** For a path or loop, its index in `Analysis.paths`. */
+  path: number | null
+  /** The node name. */
+  name: Range
+  children: Element[]
 }
 
 export interface Analysis {
@@ -41,4 +67,6 @@ export interface Analysis {
   height: number
   diagnostics: Diagnostic[]
   paths: PathInfo[]
+  /** Top-level elements, in file order (back first). */
+  elements: Element[]
 }

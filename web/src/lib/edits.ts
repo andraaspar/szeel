@@ -144,3 +144,19 @@ export function layoutChanges(from: string, to: string): Change[] | null {
     j = j2 + 1
   }
 }
+
+/** Names node `j` of path `path`, for sets of selected nodes. */
+export function nodeKey(path: number, j: number): string {
+  return `${path}:${j}`
+}
+
+export function parseKey(key: string): [number, number] {
+  const [p, j] = key.split(':')
+  return [Number(p), Number(j)]
+}
+
+/** The number of decimals a coordinate is written with. */
+export function decimalsIn(text: string, [from, to]: [number, number]): number {
+  const m = /\.(\d+)/.exec(text.slice(from, to))
+  return m ? m[1].length : 0
+}

@@ -11,13 +11,26 @@
   import Preview from './lib/Preview.svelte'
   import type { PreviewMemory } from './lib/Preview.svelte'
   import Problems from './lib/Problems.svelte'
+  import Elements from './lib/Elements.svelte'
   import * as backend from './lib/backend'
   import { installMenu } from './lib/menu'
   import type { AppMenu } from './lib/menu'
   import { baseName, dirName } from './lib/backend'
   import { Renderer } from './lib/renderer'
   import type { Rendered } from './lib/renderer'
-  import { deletePoint, insertPoint, layoutChanges, movePoint, newPath, pathAt, toggleCusp } from './lib/edits'
+  import {
+    decimalsIn,
+    deletePoint,
+    insertPoint,
+    layoutChanges,
+    movePoint,
+    newPath,
+    nodeKey,
+    parseKey,
+    pathAt,
+    toggleCusp,
+  } from './lib/edits'
+  import type { Change } from './lib/edits'
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
@@ -50,7 +63,7 @@ loop {
 }
 `
 
-  const EMPTY: Analysis = { ok: false, width: 0, height: 0, diagnostics: [], paths: [] }
+  const EMPTY: Analysis = { ok: false, width: 0, height: 0, diagnostics: [], paths: [], elements: [] }
 
   // --- Stored between sessions
 
@@ -93,10 +106,13 @@ loop {
   let savedText = $state<string | null>('')
   let analysis = $state<Analysis>(EMPTY)
   let rendered = $state<Rendered | null>(null)
-  let activePath = $state(-1)
-  let activePoint = $state(-1)
+  /** Paths selected for editing, by index in `analysis.paths`. */
+  let selPaths = $state.raw(new Set<number>())
+  /** Selected nodes of the selected paths, as `nodeKey`s. */
+  let selNodes = $state.raw(new Set<string>())
+  /** Where the user put the transformation centre; null for the image centre. */
+  let pivotAt = $state<{ x: number; y: number } | null>(null)
   let showOverlay = $state(true)
-  let showHidden = $state(true)
   let exportScale = $state(1)
   let toast = $state<string | null>(null)
   let layout = $state.raw<LayoutNode>(parseLayout(stored(LAYOUT_KEY)) ?? defaultLayout())
@@ -111,6 +127,7 @@ loop {
 
   const fileName = $derived(filePath ? baseName(filePath) : untitledName)
   const dirty = $derived(savedText !== text)
+  const pivot = $derived(pivotAt ?? { x: analysis.width / 2, y: analysis.height / 2 })
 
   $effect(() => {
     getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${fileName}${filePath ? ` — ${dirName(filePath)}` : ''} — szeel`)
@@ -122,7 +139,8 @@ loop {
   let analyzed = ''
   let analyzeSeq = 0
   let shownSeq = 0
-  let cursor = 0
+  /** Source offset of a path name to select once the text is analysed (after adding a path). */
+  let selectWhenAnalyzed: number | null = null
 
   /** Whether `analysis` describes the current text, so its ranges can be used to edit it. */
   const current = () => analyzed === text
@@ -136,12 +154,13 @@ loop {
     shownSeq = seq
     analysis = a
     analyzed = t
-    if (!dragging) onCursor(cursor)
+    keepValidSelection()
     requestRender()
-    flushPendingDrag()
+    flushPendingMove()
   }
 
-  let dragging: { path: number; point: PointInfo } | null = null
+  /** The nodes being dragged, as they were when the drag started. */
+  let dragging: Moving[] | null = null
   let lastFullMs = 0
   let fullTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -183,78 +202,131 @@ loop {
     store(DRAFT_KEY, { text, path: filePath, name: fileName } satisfies Draft)
   }
 
+  /** Drops selected paths and nodes the scene no longer has. */
+  function keepValidSelection() {
+    if (selectWhenAnalyzed !== null) {
+      const i = analysis.paths.findIndex((p) => p.name[0] === selectWhenAnalyzed)
+      selectWhenAnalyzed = null
+      if (i >= 0) {
+        selectPaths(new Set([i]))
+        revealElement(i)
+        return
+      }
+    }
+    const n = analysis.paths.length
+    const paths = [...selPaths].filter((i) => i < n)
+    if (paths.length !== selPaths.size) selPaths = new Set(paths)
+    const nodes = [...selNodes].filter((k) => {
+      const [i, j] = parseKey(k)
+      return selPaths.has(i) && j < analysis.paths[i].points.length
+    })
+    if (nodes.length !== selNodes.size) selNodes = new Set(nodes)
+  }
+
+  /** The user put the cursor somewhere in the code: select the path (and node) it is in. */
   function onCursor(pos: number) {
-    cursor = pos
     if (dragging || !current()) return
-    activePath = pathAt(analysis.paths, pos)
-    activePoint =
-      activePath < 0
-        ? -1
-        : analysis.paths[activePath].points.findIndex((p) => pos >= p.node[0] && pos <= p.node[1])
+    const pi = pathAt(analysis.paths, pos)
+    if (pi < 0) return
+    const j = analysis.paths[pi].points.findIndex((p) => pos >= p.node[0] && pos <= p.node[1])
+    selPaths = new Set([pi])
+    selNodes = new Set(j >= 0 ? [nodeKey(pi, j)] : [])
+    revealElement(pi)
+  }
+
+  function point(key: string): PointInfo | undefined {
+    const [i, j] = parseKey(key)
+    return analysis.paths[i]?.points[j]
+  }
+
+  // --- Selection
+
+  function selectPaths(paths: Set<number>) {
+    selPaths = paths
+    selNodes = new Set([...selNodes].filter((k) => paths.has(parseKey(k)[0])))
+    if (!current() || paths.size !== 1) return
+    const p = analysis.paths[[...paths][0]]
+    if (p) doc.select(p.name[0], p.name[1])
+  }
+
+  function selectNodes(nodes: Set<string>) {
+    selNodes = nodes
+    if (!current() || nodes.size !== 1) return
+    const p = point([...nodes][0])
+    if (p) doc.select(p.nr[0], p.nr[1])
+  }
+
+  function onEscape() {
+    if (selNodes.size) selNodes = new Set()
+    else selPaths = new Set()
   }
 
   // --- Preview interactions
 
-  function onSelect(pi: number, j: number) {
-    if (pi < 0) {
-      activePath = activePoint = -1
-      return
-    }
-    if (!current()) return
-    const path = analysis.paths[pi]
-    if (j >= 0) doc.select(path.points[j].nr[0], path.points[j].nr[1])
-    else doc.select(path.name[0], path.name[1])
-    activePath = pi
-    activePoint = j
+  /** A node to move, with the decimals its coordinates are written with. */
+  interface Moving {
+    p: PointInfo
+    dec: number
+  }
+
+  function moving(keys: string[]): Moving[] {
+    return keys.flatMap((k) => {
+      const p = point(k)
+      return p ? [{ p, dec: Math.max(decimalsIn(text, p.xr), decimalsIn(text, p.yr)) }] : []
+    })
+  }
+
+  /** Changes moving nodes by (dx, dy) rounded to `decimals`, each keeping the decimals it has. */
+  function moveBy(nodes: Moving[], dx: number, dy: number, decimals: number): Change[] {
+    const k = 10 ** decimals
+    const [rx, ry] = [Math.round(dx * k) / k, Math.round(dy * k) / k]
+    return nodes.flatMap(({ p, dec }) => movePoint(p, p.x + rx, p.y + ry, Math.max(decimals, dec)))
   }
 
   /**
-   * A drag that began while the analysis lagged behind the text (e.g. just after
+   * A move that began while the analysis lagged behind the text (e.g. just after
    * another drag or an edit). Its ranges can't be trusted yet, so it starts once
    * the analysis catches up, replaying the latest move and the release if they came first.
    */
-  let pendingDrag: {
-    path: number
-    point: number
+  let pendingMove: {
+    keys: string[]
     move: [number, number, number] | null
     ended: boolean
   } | null = null
 
-  function onDragStart(pi: number, j: number) {
+  function onMoveStart(keys: string[]) {
     dragging = null
+    if (!keys.length) return
     if (!current()) {
-      pendingDrag = { path: pi, point: j, move: null, ended: false }
+      pendingMove = { keys, move: null, ended: false }
       return
     }
-    pendingDrag = null
-    const point = analysis.paths[pi]?.points[j]
-    if (!point) return
-    dragging = { path: pi, point }
+    pendingMove = null
+    dragging = moving(keys)
     doc.beginTransient()
   }
 
-  function flushPendingDrag() {
-    if (!pendingDrag || !current()) return
-    const p = pendingDrag
-    pendingDrag = null
-    onSelect(p.path, p.point)
-    onDragStart(p.path, p.point)
-    if (p.move) onDrag(...p.move)
-    if (p.ended) onDragEnd()
+  function flushPendingMove() {
+    if (!pendingMove || !current()) return
+    const p = pendingMove
+    pendingMove = null
+    onMoveStart(p.keys)
+    if (p.move) onMove(...p.move)
+    if (p.ended) onMoveEnd()
   }
 
-  function onDrag(x: number, y: number, decimals: number) {
-    if (pendingDrag) {
-      pendingDrag.move = [x, y, decimals]
+  function onMove(dx: number, dy: number, decimals: number) {
+    if (pendingMove) {
+      pendingMove.move = [dx, dy, decimals]
       return
     }
     if (!dragging) return
-    doc.transient(movePoint(dragging.point, x, y, decimals))
+    doc.transient(moveBy(dragging, dx, dy, decimals))
   }
 
-  function onDragEnd() {
-    if (pendingDrag) {
-      pendingDrag.ended = true
+  function onMoveEnd() {
+    if (pendingMove) {
+      pendingMove.ended = true
       return
     }
     if (!dragging) return
@@ -264,50 +336,56 @@ loop {
     if (analysis.ok) renderer.render(text, 1).then(show)
   }
 
-  function decimalsOf(p: PointInfo) {
-    return Number.isInteger(p.x) && Number.isInteger(p.y) ? 0 : 1
-  }
-
   function onNudge(dx: number, dy: number) {
     if (!current()) return
-    const p = analysis.paths[activePath]?.points[activePoint]
-    if (!p) return
-    doc.apply(movePoint(p, p.x + dx, p.y + dy, decimalsOf(p)), p.nr[0], p.nr[1])
+    const keys = selNodes.size ? [...selNodes] : [...selPaths].flatMap((i) => analysis.paths[i]?.points.map((_, j) => nodeKey(i, j)) ?? [])
+    const nodes = moving(keys)
+    if (nodes.length) doc.apply(moveBy(nodes, dx, dy, 0))
   }
 
   function onInsert(pi: number, after: number, x: number, y: number) {
     if (!current()) return
     const change = insertPoint(text, analysis.paths[pi], after, Math.round(x), Math.round(y))
-    doc.apply([change])
     const at = change.from + change.insert.indexOf('node')
+    doc.apply([change])
     doc.select(at, at + 4)
+    selNodes = new Set([nodeKey(pi, after + 1)])
   }
 
-  function onDelete(pi: number, j: number) {
+  function onDelete(keys: string[]) {
     if (!current()) return
-    const path = analysis.paths[pi]
-    if (path.points.length <= 2) {
-      flash('A path needs at least 2 nodes')
-      return
+    const byPath = new Map<number, number[]>()
+    for (const k of keys) {
+      const [i, j] = parseKey(k)
+      if (analysis.paths[i]?.points[j]) byPath.set(i, [...(byPath.get(i) ?? []), j])
     }
-    doc.apply([deletePoint(text, path.points[j])])
-    doc.select(path.name[0], path.name[1])
+    const changes: Change[] = []
+    let refused = false
+    for (const [i, js] of byPath) {
+      const path = analysis.paths[i]
+      if (path.points.length - js.length < 2) refused = true
+      else changes.push(...js.map((j) => deletePoint(text, path.points[j])))
+    }
+    if (refused) flash('A path needs at least 2 nodes')
+    if (!changes.length) return
+    doc.apply(changes)
+    selNodes = new Set()
   }
 
-  function onCusp(pi: number, j: number) {
+  function onCusp(keys: string[]) {
     if (!current()) return
-    const p = analysis.paths[pi]?.points[j]
-    if (!p) return
-    doc.apply([toggleCusp(p)], p.node[0], p.node[0] + 4)
+    const points = keys.map(point).filter((p): p is PointInfo => !!p)
+    if (points.length) doc.apply(points.map(toggleCusp))
   }
 
   function addPath() {
     const c = activePreview()?.center() ?? { x: analysis.width / 2, y: analysis.height / 2 }
     const size = Math.min(analysis.width, analysis.height) || 400
     const change = newPath(text, Math.round(c.x), Math.round(c.y), size)
-    doc.apply([change])
     const at = change.from + change.insert.indexOf('path')
+    doc.apply([change])
     doc.select(at, at + 4)
+    selectWhenAnalyzed = at
   }
 
   async function formatScene() {
@@ -346,7 +424,9 @@ loop {
     untitledName = name
     savedText = saved
     lastFullMs = 0
-    activePath = activePoint = -1
+    selPaths = new Set()
+    selNodes = new Set()
+    pivotAt = null
     doc.load(t)
     if (fit) queueMicrotask(() => allPreviews().forEach((p) => p.fit()))
     backend.watch(path).catch((e) => flash(`Cannot watch ${baseName(path!)}: ${errorText(e)}`))
@@ -525,6 +605,8 @@ loop {
 
   /** Mounted previews by area id. */
   const previews: Record<string, Preview | null> = {}
+  /** Mounted element lists by area id. */
+  const elementLists: Record<string, Elements | null> = {}
   /** Per area and view, where the view was, so it comes back there when its area is rebuilt. */
   const memories = new Map<string, EditorMemory & PreviewMemory>()
   /** The area of each kind used last, for commands that act on one view (zooming, adding a path). */
@@ -539,6 +621,11 @@ loop {
 
   function allPreviews() {
     return Object.values(previews).filter((p): p is Preview => !!p)
+  }
+
+  /** Shows path `i` in every element list, expanding what holds it. */
+  function revealElement(i: number) {
+    for (const list of Object.values(elementLists)) list?.reveal(i)
   }
 
   function activePreview(): Preview | undefined {
@@ -561,7 +648,7 @@ loop {
   let canRedo = $state(false)
 
   $effect(() => {
-    menu?.update({ recent, canExport, canUndo, canRedo, exportScale, showOverlay, showHidden })
+    menu?.update({ recent, canExport, canUndo, canRedo, exportScale, showOverlay })
   })
 
   async function setUpMenu() {
@@ -581,7 +668,6 @@ loop {
         formatScene,
         addPath,
         setOverlay: (on) => (showOverlay = on),
-        setHidden: (on) => (showHidden = on),
         zoomIn: () => activePreview()?.zoomBy(1.25),
         zoomOut: () => activePreview()?.zoomBy(1 / 1.25),
         fit: () => activePreview()?.fit(),
@@ -633,19 +719,23 @@ loop {
         {analysis}
         {rendered}
         stale={!analysis.ok}
-        {activePath}
-        {activePoint}
         {showOverlay}
-        {showHidden}
-        onselect={onSelect}
-        ondragstart={onDragStart}
-        ondrag={onDrag}
-        ondragend={onDragEnd}
+        paths={selPaths}
+        nodes={selNodes}
+        {pivot}
+        onnodes={selectNodes}
+        onmovestart={onMoveStart}
+        onmove={onMove}
+        onmoveend={onMoveEnd}
         oninsert={onInsert}
         ondelete={onDelete}
         oncusp={onCusp}
         onnudge={onNudge}
+        onpivot={(p) => (pivotAt = p)}
+        onescape={onEscape}
       />
+    {:else if a.view === 'elements'}
+      <Elements bind:this={elementLists[a.id]} elements={analysis.elements} selected={selPaths} onselect={selectPaths} />
     {:else}
       <Problems
         {analysis}

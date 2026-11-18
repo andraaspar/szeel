@@ -2,7 +2,9 @@
   import { onMount } from 'svelte'
   import type { Analysis, PathInfo } from './types'
   import type { Rendered } from './renderer'
-  import { segmentStarts } from './edits'
+  import { nodeKey, segmentStarts } from './edits'
+
+  type Pt = { x: number; y: number }
 
   /** Where the view was, so it comes back there when its area is rebuilt. */
   export interface PreviewMemory {
@@ -18,36 +20,44 @@
     analysis: Analysis
     rendered: Rendered | null
     stale: boolean
-    activePath: number
-    activePoint: number
     showOverlay: boolean
-    showHidden: boolean
-    onselect: (path: number, point: number) => void
-    ondragstart: (path: number, point: number) => void
-    ondrag: (x: number, y: number, decimals: number) => void
-    ondragend: () => void
+    /** Paths selected for editing; only these are outlined. */
+    paths: Set<number>
+    /** Selected nodes, as `nodeKey`s, on selected paths. */
+    nodes: Set<string>
+    /** The transformation centre, in scene coordinates. */
+    pivot: Pt
+    onnodes: (nodes: Set<string>) => void
+    /** Starts moving these nodes; `onmove` gives the offset from where they were. */
+    onmovestart: (nodes: string[]) => void
+    onmove: (dx: number, dy: number, decimals: number) => void
+    onmoveend: () => void
     oninsert: (path: number, after: number, x: number, y: number) => void
-    ondelete: (path: number, point: number) => void
-    oncusp: (path: number, point: number) => void
+    ondelete: (nodes: string[]) => void
+    oncusp: (nodes: string[]) => void
     onnudge: (dx: number, dy: number) => void
+    onpivot: (p: Pt) => void
+    onescape: () => void
   }
   let {
     memory,
     analysis,
     rendered,
     stale,
-    activePath,
-    activePoint,
     showOverlay,
-    showHidden,
-    onselect,
-    ondragstart,
-    ondrag,
-    ondragend,
+    paths,
+    nodes,
+    pivot,
+    onnodes,
+    onmovestart,
+    onmove,
+    onmoveend,
     oninsert,
     ondelete,
     oncusp,
     onnudge,
+    onpivot,
+    onescape,
   }: Props = $props()
 
   let viewport: HTMLDivElement
@@ -169,28 +179,45 @@
     return `M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z`
   }
 
-  const visible = $derived(
-    analysis.paths
-      .map((p, i) => ({ p, i }))
-      .filter(({ p, i }) => showHidden || p.role === 'draw' || i === activePath),
+  const selected = $derived(
+    [...paths].filter((i) => i < analysis.paths.length).map((i) => ({ p: analysis.paths[i], i })),
   )
+
+  /** Every node of the selected paths. */
+  function allNodes(): string[] {
+    return selected.flatMap(({ p, i }) => p.points.map((_, j) => nodeKey(i, j)))
+  }
+
+  // --- Gradients: a line from where each one starts, out to its last stop, with a tick at every stop.
+
+  const TICK = 5
+  const STUB = 14
+
+  function gradientD(p: PathInfo) {
+    let out = ''
+    for (const g of p.gradients) {
+      if (!g.origin || !g.dir) continue
+      const [ox, oy] = [sx(g.origin[0]), sy(g.origin[1])]
+      const [dx, dy] = g.dir
+      const far = Math.max(0, ...g.stops) * zoom
+      const len = Math.max(far, STUB)
+      out += `M${ox} ${oy}L${ox + dx * len} ${oy + dy * len}`
+      for (const d of g.stops) {
+        const [cx, cy] = [ox + dx * d * zoom, oy + dy * d * zoom]
+        out += `M${cx - dy * TICK} ${cy + dx * TICK}L${cx + dy * TICK} ${cy - dx * TICK}`
+      }
+    }
+    return out
+  }
 
   // --- Pointer handling
 
   type Gesture = { pointer: number } & (
-    | { kind: 'pan'; x: number; y: number; tx: number; ty: number; moved: boolean }
-    | { kind: 'point'; dx: number; dy: number; moved: boolean }
+    | { kind: 'pan'; x: number; y: number; tx: number; ty: number }
+    | { kind: 'move'; start: Pt; moved: boolean; /** Node to keep alone if this was a click. */ click: string | null }
+    | { kind: 'marquee'; a: Pt; b: Pt; mode: 'replace' | 'add' | 'remove'; base: Set<string>; moved: boolean }
   )
-  let gesture: Gesture | null = null
-
-  /** Routes the rest of the gesture to the viewport, even once the pointer leaves it. */
-  function capture(e: PointerEvent) {
-    try {
-      viewport.setPointerCapture(e.pointerId)
-    } catch {
-      // Capture can fail (e.g. the pointer is already gone); `onMove` still notices a missed release.
-    }
-  }
+  let gesture = $state.raw<Gesture | null>(null)
 
   function onWheel(e: WheelEvent) {
     e.preventDefault()
@@ -204,81 +231,146 @@
     }
   }
 
-  function onBackgroundDown(e: PointerEvent) {
-    if (e.button !== 0 && e.button !== 1) return
-    e.preventDefault()
-    endGesture()
-    viewport.focus()
-    const p = local(e)
-    gesture = { pointer: e.pointerId, kind: 'pan', x: p.x, y: p.y, tx, ty, moved: false }
-    capture(e)
+  type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
+  /** Starts a gesture, routing the rest of it to the viewport even once the pointer leaves it. */
+  function begin(e: PointerEvent, g: DistributiveOmit<Gesture, 'pointer'>) {
+    gesture = { ...g, pointer: e.pointerId } as Gesture
+    try {
+      viewport.setPointerCapture(e.pointerId)
+    } catch {
+      // Capture can fail (e.g. the pointer is already gone); `onMove` still notices a missed release.
+    }
   }
 
-  function onHandleDown(e: PointerEvent, pi: number, i: number) {
-    if (e.button !== 0) return
-    e.stopPropagation()
+  /** Middle drags pan and right clicks place the pivot, wherever they land. True if handled. */
+  function common(e: PointerEvent, at: Pt | null = null): boolean {
     // Keep the browser from starting a native drag or text selection, which would cancel the gesture.
-    e.preventDefault()
+    if (e.button === 0) e.preventDefault()
     endGesture()
     viewport.focus()
-    if (e.altKey) {
-      ondelete(pi, i)
+    if (e.button === 1) {
+      e.preventDefault()
+      e.stopPropagation()
+      const p = local(e)
+      begin(e, { kind: 'pan', x: p.x, y: p.y, tx, ty })
+      return true
+    }
+    if (e.button === 2) {
+      e.stopPropagation()
+      const p = local(e)
+      onpivot(at ?? toScene(p.x, p.y))
+      return true
+    }
+    return e.button !== 0
+  }
+
+  function onBackgroundDown(e: PointerEvent) {
+    if (common(e) || !showOverlay) return
+    const p = local(e)
+    const mode = e.altKey ? 'remove' : e.shiftKey ? 'add' : 'replace'
+    begin(e, { kind: 'marquee', a: p, b: p, mode, base: nodes, moved: false })
+  }
+
+  /** The last press on a path, to tell a double-click (pointer capture keeps `dblclick` off the path). */
+  let lastPress: { time: number; x: number; y: number; path: number } | null = null
+  const DOUBLE_MS = 400
+
+  function onCurveDown(e: PointerEvent, pi: number, seg: number) {
+    if (common(e)) return
+    e.stopPropagation()
+    const p = local(e)
+    const prev = lastPress
+    lastPress = { time: e.timeStamp, x: p.x, y: p.y, path: pi }
+    if (prev && prev.path === pi && e.timeStamp - prev.time < DOUBLE_MS && Math.hypot(p.x - prev.x, p.y - prev.y) < 5) {
+      lastPress = null
+      const s = toScene(p.x, p.y)
+      oninsert(pi, segmentStarts(analysis.paths[pi])[seg] ?? seg, s.x, s.y)
       return
     }
-    const pt = analysis.paths[pi].points[i]
-    const s = toScene(local(e).x, local(e).y)
-    gesture = { pointer: e.pointerId, kind: 'point', dx: pt.x - s.x, dy: pt.y - s.y, moved: false }
-    capture(e)
-    onselect(pi, i)
-    ondragstart(pi, i)
+    if (!e.shiftKey) onnodes(new Set())
+    onmovestart(allNodes())
+    begin(e, { kind: 'move', start: scenePoint(e), moved: false, click: null })
   }
 
-  function onCurveDown(e: PointerEvent, pi: number) {
-    if (e.button !== 0) return
+  function onHandleDown(e: PointerEvent, pi: number, j: number) {
+    const pt = analysis.paths[pi].points[j]
+    if (common(e, { x: pt.x, y: pt.y })) return
     e.stopPropagation()
-    viewport.focus()
-    onselect(pi, -1)
+    const key = nodeKey(pi, j)
+    if (e.shiftKey) {
+      const next = new Set(nodes)
+      if (!next.delete(key)) next.add(key)
+      onnodes(next)
+      return
+    }
+    const already = nodes.has(key)
+    const sel = already ? nodes : new Set([key])
+    if (!already) onnodes(sel)
+    onmovestart([...sel])
+    begin(e, { kind: 'move', start: scenePoint(e), moved: false, click: already && nodes.size > 1 ? key : null })
   }
 
-  function onCurveDblClick(e: MouseEvent, pi: number, seg: number) {
-    e.stopPropagation()
-    const s = toScene(local(e).x, local(e).y)
-    const after = segmentStarts(analysis.paths[pi])[seg] ?? seg
-    oninsert(pi, after, s.x, s.y)
+  function scenePoint(e: { clientX: number; clientY: number }) {
+    const p = local(e)
+    return toScene(p.x, p.y)
+  }
+
+  function inRect(a: Pt, b: Pt): string[] {
+    const [x0, x1] = [Math.min(a.x, b.x), Math.max(a.x, b.x)]
+    const [y0, y1] = [Math.min(a.y, b.y), Math.max(a.y, b.y)]
+    return selected.flatMap(({ p, i }) =>
+      p.points.flatMap((pt, j) => {
+        const [x, y] = [sx(pt.x), sy(pt.y)]
+        return x >= x0 && x <= x1 && y >= y0 && y <= y1 ? [nodeKey(i, j)] : []
+      }),
+    )
   }
 
   function onMove(e: PointerEvent) {
-    if (!gesture || e.pointerId !== gesture.pointer) return
+    const g = gesture
+    if (!g || e.pointerId !== g.pointer) return
     // No button held: the release happened somewhere we didn't hear about it.
     if (e.pointerType === 'mouse' && e.buttons === 0) {
       endGesture()
       return
     }
     const p = local(e)
-    if (gesture.kind === 'pan') {
-      if (Math.abs(p.x - gesture.x) + Math.abs(p.y - gesture.y) > 3) gesture.moved = true
-      tx = gesture.tx + p.x - gesture.x
-      ty = gesture.ty + p.y - gesture.y
-    } else {
-      gesture.moved = true
-      const decimals = e.shiftKey || zoom >= 4 ? 1 : 0
+    if (g.kind === 'pan') {
+      tx = g.tx + p.x - g.x
+      ty = g.ty + p.y - g.y
+    } else if (g.kind === 'move') {
       const s = toScene(p.x, p.y)
-      ondrag(s.x + gesture.dx, s.y + gesture.dy, decimals)
+      const [dx, dy] = [s.x - g.start.x, s.y - g.start.y]
+      if (!g.moved && Math.hypot(dx, dy) * zoom < 3) return
+      g.moved = true
+      const decimals = e.shiftKey || zoom >= 4 ? 1 : 0
+      onmove(dx, dy, decimals)
+    } else {
+      const moved = g.moved || Math.abs(p.x - g.a.x) + Math.abs(p.y - g.a.y) > 3
+      gesture = { ...g, b: p, moved }
+      if (!moved) return
+      const hit = inRect(g.a, p)
+      const next = new Set(g.mode === 'replace' ? [] : g.base)
+      for (const k of hit) g.mode === 'remove' ? next.delete(k) : next.add(k)
+      onnodes(next)
     }
   }
 
   function onUp(e: PointerEvent) {
-    if (!gesture || e.pointerId !== gesture.pointer) return
-    if (gesture.kind === 'pan' && !gesture.moved && e.button === 0) onselect(-1, -1)
+    const g = gesture
+    if (!g || e.pointerId !== g.pointer) return
     endGesture()
+    if (g.kind === 'move' && !g.moved && g.click) onnodes(new Set([g.click]))
+    else if (g.kind === 'marquee' && !g.moved && g.mode === 'replace') onnodes(new Set())
   }
 
   /** Finishes the current gesture, if any; safe to call more than once. */
   function endGesture() {
-    if (!gesture) return
     const g = gesture
+    if (!g) return
     gesture = null
-    if (g.kind === 'point') ondragend()
+    if (g.kind === 'move') onmoveend()
     try {
       if (viewport.hasPointerCapture(g.pointer)) viewport.releasePointerCapture(g.pointer)
     } catch {
@@ -291,32 +383,32 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (activePath >= 0 && activePoint >= 0) {
-      const step = e.shiftKey ? 10 : 1
-      const dirs: Record<string, [number, number]> = {
-        ArrowLeft: [-step, 0],
-        ArrowRight: [step, 0],
-        ArrowUp: [0, -step],
-        ArrowDown: [0, step],
-      }
-      if (dirs[e.key]) {
-        e.preventDefault()
-        onnudge(...dirs[e.key])
-        return
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault()
-        ondelete(activePath, activePoint)
-        return
-      }
-      if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault()
-        oncusp(activePath, activePoint)
-        return
-      }
+    const step = e.shiftKey ? 10 : 1
+    const dirs: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
     }
-    if (e.key === 'Escape') onselect(-1, -1)
+    if (dirs[e.key] && paths.size) {
+      e.preventDefault()
+      onnudge(...dirs[e.key])
+      return
+    }
+    if (nodes.size && (e.key === 'Delete' || e.key === 'Backspace')) {
+      e.preventDefault()
+      ondelete([...nodes])
+      return
+    }
+    if (nodes.size && (e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      oncusp([...nodes])
+      return
+    }
+    if (e.key === 'Escape') onescape()
   }
+
+  const marquee = $derived(gesture?.kind === 'marquee' && gesture.moved ? gesture : null)
 
   onMount(() => {
     const ro = new ResizeObserver(([entry]) => {
@@ -339,6 +431,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="viewport"
+  class:panning={gesture?.kind === 'pan'}
   bind:this={viewport}
   tabindex="0"
   role="application"
@@ -349,6 +442,8 @@
   onpointercancel={onUp}
   onlostpointercapture={onLostCapture}
   onkeydown={onKey}
+  oncontextmenu={(e) => e.preventDefault()}
+  onauxclick={(e) => e.preventDefault()}
 >
   <div
     class="stage"
@@ -365,8 +460,13 @@
   {#if showOverlay}
     <svg class="overlay" width={vw} height={vh}>
       <rect class="frame" x={sx(0)} y={sy(0)} width={w * zoom} height={h * zoom} />
-      {#each visible as { p, i } (i)}
-        <g class="path role-{p.role}" class:active={i === activePath}>
+      {#each selected as { p, i } (i)}
+        {@const gd = gradientD(p)}
+        <g class="path role-{p.role}">
+          {#if gd}
+            <path class="gradient-shadow" d={gd} />
+            <path class="gradient" d={gd} />
+          {/if}
           <path class="curve-shadow" d={d(p)} />
           <path class="curve" d={d(p)} />
           {#each p.curves as c, s}
@@ -374,41 +474,52 @@
             <path
               class="hit"
               d={segD(c)}
-              onpointerdown={(e) => onCurveDown(e, i)}
-              ondblclick={(e) => onCurveDblClick(e, i, s)}
-            />
+              onpointerdown={(e) => onCurveDown(e, i, s)}
+            >
+              <title>{p.id ? `${p.id}: ` : ''}drag to move, double-click to add a node</title>
+            </path>
           {/each}
         </g>
       {/each}
-      {#each visible as { p, i } (i)}
-        {#if i === activePath || activePath < 0}
-          {#each p.points as pt, j}
-            {@const r = i === activePath ? 6 : 4}
-            <!-- Cusps are diamonds; smooth points are circles. -->
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <path
-              class="handle role-{p.role}"
-              class:active-path={i === activePath}
-              class:selected={i === activePath && j === activePoint}
-              class:first={j === 0}
-              d={pt.cusp ? diamond(sx(pt.x), sy(pt.y), r * 1.3) : circle(sx(pt.x), sy(pt.y), r)}
-              onpointerdown={(e) => onHandleDown(e, i, j)}
-              ondblclick={(e) => {
-                e.stopPropagation()
-                oncusp(i, j)
-              }}
+      {#each selected as { p, i } (i)}
+        {#each p.points as pt, j}
+          {@const r = 5}
+          <!-- Cusps are diamonds; smooth nodes are circles. -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <path
+            class="handle role-{p.role}"
+            class:selected={nodes.has(nodeKey(i, j))}
+            class:first={j === 0}
+            d={pt.cusp ? diamond(sx(pt.x), sy(pt.y), r * 1.3) : circle(sx(pt.x), sy(pt.y), r)}
+            onpointerdown={(e) => onHandleDown(e, i, j)}
+          >
+            <title
+              >{p.id ? `${p.id} · ` : ''}node {j + 1}: {pt.x}, {pt.y}{pt.cusp ? ' · cusp' : ''} (Delete removes, C toggles cusp)</title
             >
-              <title
-                >{p.id ? `${p.id} · ` : ''}node {j + 1}: {pt.x}, {pt.y}{pt.cusp ? ' · cusp' : ''} (double-click or C to toggle cusp)</title
-              >
-            </path>
-          {/each}
-        {/if}
+          </path>
+        {/each}
       {/each}
+      <g class="pivot">
+        <circle cx={sx(pivot.x)} cy={sy(pivot.y)} r="6" />
+        <path
+          d="M{sx(pivot.x) - 11} {sy(pivot.y)}h22M{sx(pivot.x)} {sy(pivot.y) - 11}v22"
+        />
+        <title>Transformation centre: {Math.round(pivot.x * 10) / 10}, {Math.round(pivot.y * 10) / 10}</title>
+      </g>
+      {#if marquee}
+        <rect
+          class="marquee mode-{marquee.mode}"
+          x={Math.min(marquee.a.x, marquee.b.x)}
+          y={Math.min(marquee.a.y, marquee.b.y)}
+          width={Math.abs(marquee.b.x - marquee.a.x)}
+          height={Math.abs(marquee.b.y - marquee.a.y)}
+        />
+      {/if}
     </svg>
   {/if}
 
   <div class="hud">
+    {#if paths.size}<span>{paths.size} path{paths.size === 1 ? '' : 's'}{nodes.size ? ` · ${nodes.size} node${nodes.size === 1 ? '' : 's'}` : ''}</span>{/if}
     <span>{Math.round(zoom * 100)}%</span>
     {#if rendered}<span title="Render time">{rendered.ms.toFixed(0)} ms{rendered.scale < 1 ? ` @ ${Math.round(rendered.scale * 100)}%` : ''}</span>{/if}
   </div>
@@ -421,13 +532,14 @@
     height: 100%;
     overflow: hidden;
     background: var(--canvas-bg);
-    cursor: grab;
+    cursor: crosshair;
     outline: none;
     touch-action: none;
     user-select: none;
   }
-  .viewport:active {
-    cursor: grabbing;
+  .viewport.panning,
+  .viewport.panning * {
+    cursor: grabbing !important;
   }
   .viewport:focus-visible {
     box-shadow: inset 0 0 0 2px var(--accent);
@@ -480,12 +592,25 @@
   }
   .curve-shadow {
     stroke: rgb(0 0 0 / 0.45);
-    stroke-width: 3;
+    stroke-width: 4.5;
   }
   .curve {
     stroke: var(--c);
-    stroke-width: 1.25;
-    opacity: 0.75;
+    stroke-width: 2;
+  }
+  .gradient,
+  .gradient-shadow {
+    fill: none;
+    stroke-linecap: round;
+  }
+  .gradient-shadow {
+    stroke: rgb(0 0 0 / 0.4);
+    stroke-width: 3;
+  }
+  .gradient {
+    stroke: var(--c);
+    stroke-width: 1;
+    opacity: 0.8;
   }
   .path {
     --c: var(--role-draw);
@@ -502,25 +627,18 @@
   .path.role-defs .curve {
     stroke-dasharray: 2 4;
   }
-  .path.active .curve {
-    stroke-width: 2;
-    opacity: 1;
-  }
-  .path.active .curve-shadow {
-    stroke-width: 4.5;
-  }
   .hit {
     fill: none;
     stroke: transparent;
     stroke-width: 12;
     pointer-events: stroke;
-    cursor: pointer;
+    cursor: move;
   }
   .handle {
     --c: var(--role-draw);
     fill: var(--handle-fill);
     stroke: var(--c);
-    stroke-width: 1.5;
+    stroke-width: 2;
     pointer-events: all;
     cursor: move;
   }
@@ -533,15 +651,28 @@
   .handle.first {
     stroke-width: 3;
   }
-  .handle.active-path {
-    stroke-width: 2;
-  }
   .handle.selected {
     fill: var(--c);
     stroke: #fff;
   }
   .handle:hover {
     stroke: #fff;
+  }
+  .pivot {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 1.25;
+    filter: drop-shadow(0 0 1.5px rgb(0 0 0 / 0.9));
+  }
+  .marquee {
+    fill: rgb(92 200 255 / 0.08);
+    stroke: var(--accent);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+  }
+  .marquee.mode-remove {
+    fill: rgb(255 107 107 / 0.08);
+    stroke: var(--error);
   }
   .hud {
     position: absolute;

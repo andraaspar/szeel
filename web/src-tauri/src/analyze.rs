@@ -3,7 +3,8 @@
 //! - [`analyze`] parses a scene and describes its diagnostics and every
 //!   `path` node: its points (with the source ranges of their coordinates,
 //!   so the editor can rewrite them in place) and the Bézier segments
-//!   Hobby's algorithm gives them.
+//!   Hobby's algorithm gives them, and where each of its gradients sits —
+//!   and the tree of elements (paths, groups, defs, masks, uses) as written.
 //! - [`scene`] parses a scene and scales it, ready for rendering.
 //!
 //! All source positions returned are UTF-16 code unit offsets, which is what
@@ -13,7 +14,8 @@ use kdl::{KdlDocument, KdlNode};
 use miette::{Severity, SourceSpan};
 use serde::Serialize;
 
-use szeel::hobby::hobby_cusps;
+use szeel::geometry::Polyline;
+use szeel::hobby::{Cubic, hobby_cusps};
 use szeel::parse::{Scene, parse};
 
 /// Maps byte offsets in a UTF-8 string to UTF-16 offsets.
@@ -88,6 +90,34 @@ struct PathInfo {
     points: Vec<Point>,
     /// Bézier segments, each `[x0, y0, x1, y1, x2, y2, x3, y3]`.
     curves: Vec<[f64; 8]>,
+    gradients: Vec<GradientInfo>,
+}
+
+/// Where a gradient sits on its path, for drawing it.
+#[derive(Serialize)]
+struct GradientInfo {
+    t: f64,
+    /// The point of the path the gradient runs out from, and the unit
+    /// direction it runs in; `None` if the path has no curve or no side at `t`.
+    origin: Option<[f32; 2]>,
+    dir: Option<[f32; 2]>,
+    /// Stop distances, in file order.
+    stops: Vec<f64>,
+}
+
+/// An element of the scene as it stands in the file, for the element list.
+#[derive(Serialize)]
+struct Element {
+    /// "path", "loop", "group", "defs", "mask", "unmask" or "use".
+    kind: &'static str,
+    id: Option<String>,
+    /// For a `use`, the id it draws.
+    target: Option<String>,
+    /// For a path or loop, its index in [`Analysis::paths`].
+    path: Option<usize>,
+    /// Source range of the node name.
+    name: [usize; 2],
+    children: Vec<Element>,
 }
 
 #[derive(Serialize)]
@@ -97,6 +127,8 @@ pub struct Analysis {
     height: u32,
     diagnostics: Vec<Diagnostic>,
     paths: Vec<PathInfo>,
+    /// The top-level elements, in file order (back first).
+    elements: Vec<Element>,
 }
 
 fn severity(s: Severity) -> &'static str {
@@ -116,6 +148,7 @@ pub fn analyze(src: &str) -> Analysis {
         height: 0,
         diagnostics: Vec::new(),
         paths: Vec::new(),
+        elements: Vec::new(),
     };
     match parse(src) {
         Err(e) => {
@@ -154,7 +187,7 @@ pub fn analyze(src: &str) -> Analysis {
                         out.height = num("height").clamp(0, u32::MAX as i128) as u32;
                     }
                 }
-                outline(&doc, "draw", &off, &mut out.paths);
+                out.elements = outline(&doc, "draw", &off, &mut out.paths);
             }
         }
     }
@@ -165,21 +198,40 @@ fn number(v: &kdl::KdlValue) -> Option<f64> {
     v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
 }
 
-fn outline(doc: &KdlDocument, role: &'static str, off: &Offsets, out: &mut Vec<PathInfo>) {
+/// Collects the paths under `doc` into `out`, and returns its elements.
+fn outline(doc: &KdlDocument, role: &'static str, off: &Offsets, out: &mut Vec<PathInfo>) -> Vec<Element> {
+    let mut elements = Vec::new();
     for node in doc.nodes() {
-        let name = node.name().value();
-        let child_role = match name {
-            "mask" | "unmask" => "mask",
-            "defs" => "defs",
-            _ => role,
+        let (kind, child_role) = match node.name().value() {
+            "path" => ("path", role),
+            "loop" => ("loop", role),
+            "group" => ("group", role),
+            "use" => ("use", role),
+            "defs" => ("defs", "defs"),
+            "mask" => ("mask", "mask"),
+            "unmask" => ("unmask", "mask"),
+            _ => continue,
         };
-        if name == "path" || name == "loop" {
+        let path = matches!(kind, "path" | "loop").then(|| {
             out.push(path_info(node, role, off));
-        }
-        if let Some(children) = node.children() {
-            outline(children, child_role, off, out);
-        }
+            out.len() - 1
+        });
+        let children = node.children().map(|c| outline(c, child_role, off, out)).unwrap_or_default();
+        let target = (kind == "use")
+            .then(|| node.entries().iter().find(|e| e.name().is_none()))
+            .flatten()
+            .and_then(|e| e.value().as_string())
+            .map(str::to_owned);
+        elements.push(Element {
+            kind,
+            id: node.get("id").and_then(|v| v.as_string()).map(str::to_owned),
+            target,
+            path,
+            name: off.range(node.name().span()),
+            children,
+        });
     }
+    elements
 }
 
 fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
@@ -207,18 +259,49 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
             nr: off.range(child.name().span()),
         });
     }
+    let cubics = cubics(&points, closed);
+    let poly = (!cubics.is_empty()).then(|| Polyline::from_cubics(&cubics, closed));
+    let gradients = node
+        .children()
+        .map(|d| d.nodes())
+        .unwrap_or_default()
+        .iter()
+        .filter(|g| g.name().value() == "gradient")
+        .filter_map(|g| {
+            let t = g.entries().iter().find(|e| e.name().is_none()).and_then(|e| number(e.value()))?;
+            let ray = poly.as_ref().and_then(|p| p.ray(t as f32));
+            let stops = g
+                .children()
+                .map(|d| d.nodes())
+                .unwrap_or_default()
+                .iter()
+                .filter(|s| s.name().value() == "stop")
+                .filter_map(|s| s.entries().iter().find(|e| e.name().is_none()).and_then(|e| number(e.value())))
+                .collect();
+            Some(GradientInfo {
+                t,
+                origin: ray.map(|r| r.0),
+                dir: ray.map(|r| r.1),
+                stops,
+            })
+        })
+        .collect();
     PathInfo {
         node: off.range(node.span()),
         name: off.range(node.name().span()),
         id,
         closed,
         role,
-        curves: curves(&points, closed),
+        curves: cubics
+            .iter()
+            .map(|[a, b, c, d]| [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]])
+            .collect(),
+        gradients,
         points,
     }
 }
 
-fn curves(points: &[Point], closed: bool) -> Vec<[f64; 8]> {
+fn cubics(points: &[Point], closed: bool) -> Vec<Cubic> {
     let mut pts: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     let mut cusps: Vec<bool> = Vec::with_capacity(points.len());
     for p in points {
@@ -242,9 +325,6 @@ fn curves(points: &[Point], closed: bool) -> Vec<[f64; 8]> {
         return Vec::new();
     }
     hobby_cusps(&pts, &cusps, closed)
-        .into_iter()
-        .map(|[a, b, c, d]| [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]])
-        .collect()
 }
 
 /// Scales a scene's geometry and gradient distances by `s`.
@@ -308,6 +388,24 @@ mod tests {
         let c = a["paths"][0]["curves"].as_array().unwrap();
         assert_eq!(c.len(), 2);
         assert_eq!(c[0][2].as_f64().unwrap(), 5.0 / 3.0);
+    }
+
+    #[test]
+    fn elements_and_gradients() {
+        let src = "image width=10 height=10\ndefs { path id=\"a\" { node 0 0; node 10 0; gradient 1.5 { stop 0 0 0 0; stop 4 0 0 0 0; } } }\ngroup { loop { node 0 0; node 5 0; node 5 5; mask { use \"a\"; } } }\n";
+        let a = serde_json::to_value(analyze(src)).unwrap();
+        let e = &a["elements"];
+        assert_eq!(e[0]["kind"], "defs");
+        assert_eq!(e[0]["children"][0]["path"], 0);
+        assert_eq!(e[1]["kind"], "group");
+        let l = &e[1]["children"][0];
+        assert_eq!((&l["kind"], &l["path"]), (&"loop".into(), &1.into()));
+        assert_eq!(l["children"][0]["kind"], "mask");
+        assert_eq!(l["children"][0]["children"][0]["target"], "a");
+        let g = &a["paths"][0]["gradients"][0];
+        assert_eq!(g["stops"], serde_json::json!([0.0, 4.0]));
+        assert_eq!(g["origin"], serde_json::json!([5.0, 0.0]));
+        assert_eq!(g["dir"], serde_json::json!([0.0, -1.0]));
     }
 
     #[test]

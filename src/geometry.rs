@@ -294,6 +294,48 @@ impl Polyline {
         Hit { t, dist }
     }
 
+    /// Where gradient coordinate `t` sits: the point of the path it starts
+    /// from and the unit direction it runs outward in, the inverse of
+    /// [`Polyline::hit`]. `None` for a `t` a closed path has no side at.
+    pub fn ray(&self, t: f32) -> Option<([f32; 2], [f32; 2])> {
+        let n = self.segs.len();
+        let unit = |sg: &Seg| {
+            let l = sg.len.max(f32::MIN_POSITIVE);
+            [sg.dx / l, sg.dy / l]
+        };
+        let pi = std::f32::consts::PI;
+        if !(0.0..4.0).contains(&t) {
+            return None;
+        }
+        if !self.closed && t < 1.0 {
+            // Start cap: right (t = 0), back (0.5), left (1).
+            let sg = &self.segs[0];
+            let [tx, ty] = unit(sg);
+            let (c, s) = ((t * pi).cos(), (t * pi).sin());
+            return Some(([sg.ax, sg.ay], [-ty * c - tx * s, tx * c - ty * s]));
+        }
+        if !self.closed && (2.0..3.0).contains(&t) {
+            // End cap: left (t = 2), ahead (2.5), right (3).
+            let sg = &self.segs[n - 1];
+            let [tx, ty] = unit(sg);
+            let a = (t - 2.0) * pi;
+            let (c, s) = (a.cos(), a.sin());
+            return Some(([sg.ax + sg.dx, sg.ay + sg.dy], [ty * c + tx * s, -tx * c + ty * s]));
+        }
+        let (s, left) = match t {
+            t if (1.0..2.0).contains(&t) => (t - 1.0, true),
+            t if t >= 3.0 => (4.0 - t, false),
+            _ => return None,
+        };
+        let at = s * self.length;
+        let i = self.segs.partition_point(|sg| sg.s0 + sg.len < at).min(n - 1);
+        let sg = &self.segs[i];
+        let u = ((at - sg.s0) / sg.len.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+        let [tx, ty] = unit(sg);
+        let dir = if left { [ty, -tx] } else { [-ty, tx] };
+        Some(([sg.ax + u * sg.dx, sg.ay + u * sg.dy], dir))
+    }
+
     /// Twice the signed area enclosed by a closed polyline. With `y` pointing
     /// down, a positive area means the path runs clockwise on screen.
     pub fn signed_area2(&self) -> f64 {
@@ -508,6 +550,26 @@ mod tests {
         assert!(close(h.t, 2.25), "{h:?}");
         let h = p.hit(11.0, 1.0, &c);
         assert!(close(h.t, 2.75), "{h:?}");
+    }
+
+    #[test]
+    fn rays_invert_hits() {
+        let p = line();
+        let c = all(&p);
+        let (o, d) = p.ray(1.5).unwrap();
+        assert!(close(o[0], 5.0) && close(o[1], 0.0) && close(d[0], 0.0) && close(d[1], -1.0), "{o:?} {d:?}");
+        let (o, d) = p.ray(0.5).unwrap();
+        assert!(close(o[0], 0.0) && close(d[0], -1.0) && close(d[1], 0.0), "{o:?} {d:?}");
+        let (o, d) = p.ray(2.5).unwrap();
+        assert!(close(o[0], 10.0) && close(d[0], 1.0) && close(d[1], 0.0), "{o:?} {d:?}");
+        for t in [0.1, 0.25, 0.9, 1.2, 1.8, 2.1, 2.75, 3.2, 3.9] {
+            let (o, d) = p.ray(t).unwrap();
+            let h = p.hit(o[0] + 3.0 * d[0], o[1] + 3.0 * d[1], &c);
+            assert!(close(h.t, t) && close(h.dist, 3.0), "t {t}: {h:?}");
+        }
+        let sq = Polyline::from_vertices(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0]], true);
+        assert!(sq.ray(0.5).is_none() && sq.ray(2.5).is_none() && sq.ray(4.0).is_none());
+        assert!(sq.ray(1.5).is_some() && sq.ray(3.5).is_some());
     }
 
     #[test]

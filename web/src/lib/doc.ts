@@ -14,7 +14,7 @@ export const remote = Annotation.define<boolean>()
 
 export interface DocEvents {
   change(text: string): void
-  /** The cursor moved to `pos`, in a view or because of an edit. */
+  /** The user moved the cursor to `pos` in a view (not by editing). */
   cursor(pos: number): void
   /** Whether there is anything to undo or redo; called when that may have changed. */
   history(canUndo: boolean, canRedo: boolean): void
@@ -76,7 +76,6 @@ export class SceneDoc {
     const time = tr.annotation(Transaction.time)
     if (time) annotations.push(Transaction.time.of(time))
     this.update(this.state.update({ changes: tr.changes, selection: tr.selection, annotations }), view)
-    this.events.cursor(tr.state.selection.main.head)
   }
 
   /** Makes `tr` (on this doc's state) the current state and copies its changes into the views but `except`. */
@@ -108,7 +107,6 @@ export class SceneDoc {
     this.state = EditorState.create({ doc: text, extensions: [history()] })
     for (const a of this.attached) a.reset(text)
     this.events.change(text)
-    this.events.cursor(0)
     this.events.history(false, false)
   }
 
