@@ -80,7 +80,9 @@
       row.paths.forEach((p) => (all ? next.delete(p) : next.add(p)))
       onselect(next)
     } else {
-      onselect(new Set(row.paths))
+      // Clicking the row that is the whole selection deselects it.
+      const only = row.paths.length === selected.size && row.paths.every((p) => selected.has(p))
+      onselect(new Set(only ? [] : row.paths))
     }
   }
 
