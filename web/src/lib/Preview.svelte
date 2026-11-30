@@ -149,10 +149,20 @@
 
   // --- Pointer handling
 
-  type Gesture =
+  type Gesture = { pointer: number } & (
     | { kind: 'pan'; x: number; y: number; tx: number; ty: number; moved: boolean }
     | { kind: 'point'; dx: number; dy: number; moved: boolean }
+  )
   let gesture: Gesture | null = null
+
+  /** Routes the rest of the gesture to the viewport, even once the pointer leaves it. */
+  function capture(e: PointerEvent) {
+    try {
+      viewport.setPointerCapture(e.pointerId)
+    } catch {
+      // Capture can fail (e.g. the pointer is already gone); `onMove` still notices a missed release.
+    }
+  }
 
   function onWheel(e: WheelEvent) {
     e.preventDefault()
@@ -168,15 +178,20 @@
 
   function onBackgroundDown(e: PointerEvent) {
     if (e.button !== 0 && e.button !== 1) return
+    e.preventDefault()
+    endGesture()
     viewport.focus()
     const p = local(e)
-    gesture = { kind: 'pan', x: p.x, y: p.y, tx, ty, moved: false }
-    viewport.setPointerCapture(e.pointerId)
+    gesture = { pointer: e.pointerId, kind: 'pan', x: p.x, y: p.y, tx, ty, moved: false }
+    capture(e)
   }
 
   function onHandleDown(e: PointerEvent, pi: number, i: number) {
     if (e.button !== 0) return
     e.stopPropagation()
+    // Keep the browser from starting a native drag or text selection, which would cancel the gesture.
+    e.preventDefault()
+    endGesture()
     viewport.focus()
     if (e.altKey) {
       ondelete(pi, i)
@@ -184,10 +199,10 @@
     }
     const pt = analysis.paths[pi].points[i]
     const s = toScene(local(e).x, local(e).y)
-    gesture = { kind: 'point', dx: pt.x - s.x, dy: pt.y - s.y, moved: false }
+    gesture = { pointer: e.pointerId, kind: 'point', dx: pt.x - s.x, dy: pt.y - s.y, moved: false }
+    capture(e)
     onselect(pi, i)
     ondragstart(pi, i)
-    viewport.setPointerCapture(e.pointerId)
   }
 
   function onCurveDown(e: PointerEvent, pi: number) {
@@ -205,7 +220,12 @@
   }
 
   function onMove(e: PointerEvent) {
-    if (!gesture) return
+    if (!gesture || e.pointerId !== gesture.pointer) return
+    // No button held: the release happened somewhere we didn't hear about it.
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      endGesture()
+      return
+    }
     const p = local(e)
     if (gesture.kind === 'pan') {
       if (Math.abs(p.x - gesture.x) + Math.abs(p.y - gesture.y) > 3) gesture.moved = true
@@ -220,11 +240,26 @@
   }
 
   function onUp(e: PointerEvent) {
-    if (!gesture) return
+    if (!gesture || e.pointerId !== gesture.pointer) return
     if (gesture.kind === 'pan' && !gesture.moved && e.button === 0) onselect(-1, -1)
-    if (gesture.kind === 'point') ondragend()
+    endGesture()
+  }
+
+  /** Finishes the current gesture, if any; safe to call more than once. */
+  function endGesture() {
+    if (!gesture) return
+    const g = gesture
     gesture = null
-    if (viewport.hasPointerCapture(e.pointerId)) viewport.releasePointerCapture(e.pointerId)
+    if (g.kind === 'point') ondragend()
+    try {
+      if (viewport.hasPointerCapture(g.pointer)) viewport.releasePointerCapture(g.pointer)
+    } catch {
+      // The pointer may already be gone.
+    }
+  }
+
+  function onLostCapture(e: PointerEvent) {
+    if (gesture && e.pointerId === gesture.pointer) endGesture()
   }
 
   function onKey(e: KeyboardEvent) {
@@ -262,9 +297,13 @@
     })
     ro.observe(viewport)
     viewport.addEventListener('wheel', onWheel, { passive: false })
+    // Switching windows mid-drag can swallow the release.
+    window.addEventListener('blur', endGesture)
     return () => {
       ro.disconnect()
       viewport.removeEventListener('wheel', onWheel)
+      window.removeEventListener('blur', endGesture)
+      endGesture()
     }
   })
 </script>
@@ -280,6 +319,7 @@
   onpointermove={onMove}
   onpointerup={onUp}
   onpointercancel={onUp}
+  onlostpointercapture={onLostCapture}
   onkeydown={onKey}
 >
   <div

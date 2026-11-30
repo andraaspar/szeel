@@ -112,6 +112,7 @@ loop {
   /** The text `analysis` describes. Its ranges index into this, not into `text`, until they match. */
   let analyzed = ''
   let analyzeSeq = 0
+  let shownSeq = 0
   let cursor = 0
 
   /** Whether `analysis` describes the current text, so its ranges can be used to edit it. */
@@ -120,11 +121,15 @@ loop {
   async function reanalyze(t: string) {
     const seq = ++analyzeSeq
     const a = await backend.analyze(t)
-    if (seq !== analyzeSeq) return
+    // Show any result newer than the one shown, not just the latest request's:
+    // while dragging, requests outpace replies and only-the-latest would never land.
+    if (seq < shownSeq) return
+    shownSeq = seq
     analysis = a
     analyzed = t
     if (!dragging) onCursor(cursor)
     requestRender()
+    flushPendingDrag()
   }
 
   let dragging: { path: number; point: PointInfo } | null = null
@@ -194,18 +199,55 @@ loop {
     activePoint = j
   }
 
+  /**
+   * A drag that began while the analysis lagged behind the text (e.g. just after
+   * another drag or an edit). Its ranges can't be trusted yet, so it starts once
+   * the analysis catches up, replaying the latest move and the release if they came first.
+   */
+  let pendingDrag: {
+    path: number
+    point: number
+    move: [number, number, number] | null
+    ended: boolean
+  } | null = null
+
   function onDragStart(pi: number, j: number) {
-    if (!current()) return
-    dragging = { path: pi, point: analysis.paths[pi].points[j] }
+    dragging = null
+    if (!current()) {
+      pendingDrag = { path: pi, point: j, move: null, ended: false }
+      return
+    }
+    pendingDrag = null
+    const point = analysis.paths[pi]?.points[j]
+    if (!point) return
+    dragging = { path: pi, point }
     editor.beginTransient()
   }
 
+  function flushPendingDrag() {
+    if (!pendingDrag || !current()) return
+    const p = pendingDrag
+    pendingDrag = null
+    onSelect(p.path, p.point)
+    onDragStart(p.path, p.point)
+    if (p.move) onDrag(...p.move)
+    if (p.ended) onDragEnd()
+  }
+
   function onDrag(x: number, y: number, decimals: number) {
+    if (pendingDrag) {
+      pendingDrag.move = [x, y, decimals]
+      return
+    }
     if (!dragging) return
     editor.transient(movePoint(dragging.point, x, y, decimals))
   }
 
   function onDragEnd() {
+    if (pendingDrag) {
+      pendingDrag.ended = true
+      return
+    }
     if (!dragging) return
     editor.commitTransient()
     dragging = null
