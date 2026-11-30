@@ -4,7 +4,17 @@
   import type { Rendered } from './renderer'
   import { segmentStarts } from './edits'
 
+  /** Where the view was, so it comes back there when its area is rebuilt. */
+  export interface PreviewMemory {
+    zoom?: number
+    tx?: number
+    ty?: number
+    /** The scene size the view was fitted to. */
+    size?: string
+  }
+
   interface Props {
+    memory: PreviewMemory
     analysis: Analysis
     rendered: Rendered | null
     stale: boolean
@@ -22,6 +32,7 @@
     onnudge: (dx: number, dy: number) => void
   }
   let {
+    memory,
     analysis,
     rendered,
     stale,
@@ -70,10 +81,27 @@
   $effect(() => {
     const size = `${w}x${h}`
     if (w > 0 && h > 0 && vw > 0 && (size !== lastSize || !fitted)) {
-      lastSize = size
+      lastSize = memory.size = size
       fitted = true
       fit()
     }
+  })
+
+  /** Picks up where an earlier view of this area left off. */
+  function restore() {
+    if (memory.zoom === undefined || memory.size === undefined) return
+    zoom = memory.zoom
+    tx = memory.tx ?? 0
+    ty = memory.ty ?? 0
+    lastSize = memory.size
+    fitted = true
+  }
+  restore()
+
+  $effect(() => {
+    memory.zoom = zoom
+    memory.tx = tx
+    memory.ty = ty
   })
 
   export function fit() {

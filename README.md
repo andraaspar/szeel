@@ -152,13 +152,20 @@ See `examples/mask.kdl` and `examples/reuse.kdl`.
 
 ## Editor
 
-`web/` holds a desktop editor for scenes, built with Tauri 2: the KDL text on
-the left, a live render on the right, with the paths drawn over it. Drag
-nodes to move them, double-click a curve to add a node, Alt+click a node
+`web/` holds a desktop editor for scenes, built with Tauri 2: the KDL text and a live render with the paths drawn
+over it. Drag nodes to move them, double-click a curve to add a node, Alt+click a node
 to delete it, and double-click a node (or select it and press C) to switch
 it between `node` and `cusp`; cusps show as diamonds. Every change is written back into the
 text. Edit → Format Document (Ctrl+Shift+F) lays the text out one node per
 line with four-space indents, keeping comments and blank lines between nodes.
+
+The window is divided into areas, as in Blender. The dropdown at the top
+left of each area picks what it shows (Preview, Code or Problems) and splits
+it in two, merges it with a neighbour of the same width or height, or closes
+it. Drag the gaps between areas to resize them. Any view can be open in
+several areas at once: each preview pans and zooms on its own, and every code
+view edits the same text with one undo history. The layout is kept between
+sessions; View → Reset Layout restores the default.
 
 The UI (`web/src`, Svelte) does the editing; the Rust side
 (`web/src-tauri`) parses and renders with the `szeel` crate, natively and in

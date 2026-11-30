@@ -23,6 +23,7 @@ export interface MenuActions {
   zoomOut(): void
   fit(): void
   actualSize(): void
+  resetLayout(): void
 }
 
 export interface MenuState {
@@ -111,6 +112,8 @@ export async function installMenu(
           await item('Zoom Out', actions.zoomOut, 'CmdOrCtrl+-'),
           await item('Fit', actions.fit, 'CmdOrCtrl+0'),
           await item('Actual Size', actions.actualSize, 'CmdOrCtrl+1'),
+          await sep(),
+          await item('Reset Layout', actions.resetLayout),
         ],
       }),
     ],

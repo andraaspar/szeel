@@ -4,8 +4,13 @@
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { message, open, save } from '@tauri-apps/plugin-dialog'
+  import Area from './lib/Area.svelte'
   import Editor from './lib/Editor.svelte'
+  import type { EditorMemory } from './lib/Editor.svelte'
+  import Layout from './lib/Layout.svelte'
   import Preview from './lib/Preview.svelte'
+  import type { PreviewMemory } from './lib/Preview.svelte'
+  import Problems from './lib/Problems.svelte'
   import * as backend from './lib/backend'
   import { installMenu } from './lib/menu'
   import type { AppMenu } from './lib/menu'
@@ -13,6 +18,9 @@
   import { Renderer } from './lib/renderer'
   import type { Rendered } from './lib/renderer'
   import { deletePoint, insertPoint, layoutChanges, movePoint, newPath, pathAt, toggleCusp } from './lib/edits'
+  import { SceneDoc } from './lib/doc'
+  import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
+  import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
   import type { Analysis, PointInfo } from './lib/types'
 
   // --- Examples and new scenes
@@ -47,7 +55,7 @@ loop {
   // --- Stored between sessions
 
   const DRAFT_KEY = 'szeel-editor:draft'
-  const SPLIT_KEY = 'szeel-editor:split'
+  const LAYOUT_KEY = 'szeel-editor:layout'
   const RECENT_KEY = 'szeel-editor:recent'
   const MAX_RECENT = 10
 
@@ -91,16 +99,17 @@ loop {
   let showHidden = $state(true)
   let exportScale = $state(1)
   let toast = $state<string | null>(null)
-  let split = $state(readSplit())
+  let layout = $state.raw<LayoutNode>(parseLayout(stored(LAYOUT_KEY)) ?? defaultLayout())
   let recent = $state<string[]>(stored<string[]>(RECENT_KEY)?.filter((p) => typeof p === 'string') ?? [])
 
-  let editor: Editor
-  let preview: Preview
+  const doc = new SceneDoc({
+    change: onTextChange,
+    cursor: onCursor,
+    history: (u, r) => ((canUndo = u), (canRedo = r)),
+  })
   const renderer = new Renderer()
 
   const fileName = $derived(filePath ? baseName(filePath) : untitledName)
-  const errors = $derived(analysis.diagnostics.filter((d) => d.severity === 'error').length)
-  const warnings = $derived(analysis.diagnostics.length - errors)
   const dirty = $derived(savedText !== text)
 
   $effect(() => {
@@ -193,8 +202,8 @@ loop {
     }
     if (!current()) return
     const path = analysis.paths[pi]
-    if (j >= 0) editor.select(path.points[j].nr[0], path.points[j].nr[1])
-    else editor.select(path.name[0], path.name[1])
+    if (j >= 0) doc.select(path.points[j].nr[0], path.points[j].nr[1])
+    else doc.select(path.name[0], path.name[1])
     activePath = pi
     activePoint = j
   }
@@ -221,7 +230,7 @@ loop {
     const point = analysis.paths[pi]?.points[j]
     if (!point) return
     dragging = { path: pi, point }
-    editor.beginTransient()
+    doc.beginTransient()
   }
 
   function flushPendingDrag() {
@@ -240,7 +249,7 @@ loop {
       return
     }
     if (!dragging) return
-    editor.transient(movePoint(dragging.point, x, y, decimals))
+    doc.transient(movePoint(dragging.point, x, y, decimals))
   }
 
   function onDragEnd() {
@@ -249,7 +258,7 @@ loop {
       return
     }
     if (!dragging) return
-    editor.commitTransient()
+    doc.commitTransient()
     dragging = null
     clearTimeout(fullTimer)
     if (analysis.ok) renderer.render(text, 1).then(show)
@@ -263,15 +272,15 @@ loop {
     if (!current()) return
     const p = analysis.paths[activePath]?.points[activePoint]
     if (!p) return
-    editor.apply(movePoint(p, p.x + dx, p.y + dy, decimalsOf(p)), p.nr[0], p.nr[1])
+    doc.apply(movePoint(p, p.x + dx, p.y + dy, decimalsOf(p)), p.nr[0], p.nr[1])
   }
 
   function onInsert(pi: number, after: number, x: number, y: number) {
     if (!current()) return
     const change = insertPoint(text, analysis.paths[pi], after, Math.round(x), Math.round(y))
-    editor.apply([change])
+    doc.apply([change])
     const at = change.from + change.insert.indexOf('node')
-    editor.select(at, at + 4)
+    doc.select(at, at + 4)
   }
 
   function onDelete(pi: number, j: number) {
@@ -281,24 +290,24 @@ loop {
       flash('A path needs at least 2 nodes')
       return
     }
-    editor.apply([deletePoint(text, path.points[j])])
-    editor.select(path.name[0], path.name[1])
+    doc.apply([deletePoint(text, path.points[j])])
+    doc.select(path.name[0], path.name[1])
   }
 
   function onCusp(pi: number, j: number) {
     if (!current()) return
     const p = analysis.paths[pi]?.points[j]
     if (!p) return
-    editor.apply([toggleCusp(p)], p.node[0], p.node[0] + 4)
+    doc.apply([toggleCusp(p)], p.node[0], p.node[0] + 4)
   }
 
   function addPath() {
-    const c = preview.center()
+    const c = activePreview()?.center() ?? { x: analysis.width / 2, y: analysis.height / 2 }
     const size = Math.min(analysis.width, analysis.height) || 400
     const change = newPath(text, Math.round(c.x), Math.round(c.y), size)
-    editor.apply([change])
+    doc.apply([change])
     const at = change.from + change.insert.indexOf('path')
-    editor.select(at, at + 4)
+    doc.select(at, at + 4)
   }
 
   async function formatScene() {
@@ -311,7 +320,7 @@ loop {
     }
     if (text !== src) return // Edited while formatting; the result is stale.
     if (formatted === src) return flash('Already formatted')
-    editor.apply(layoutChanges(src, formatted) ?? [{ from: 0, to: src.length, insert: formatted }])
+    doc.apply(layoutChanges(src, formatted) ?? [{ from: 0, to: src.length, insert: formatted }])
   }
 
   // --- Files
@@ -338,8 +347,8 @@ loop {
     savedText = saved
     lastFullMs = 0
     activePath = activePoint = -1
-    editor.load(t)
-    if (fit) queueMicrotask(() => preview.fit())
+    doc.load(t)
+    if (fit) queueMicrotask(() => allPreviews().forEach((p) => p.fit()))
     backend.watch(path).catch((e) => flash(`Cannot watch ${baseName(path!)}: ${errorText(e)}`))
     if (path) remember(path)
     saveDraft()
@@ -512,26 +521,36 @@ loop {
 
   // --- Layout
 
-  function readSplit() {
-    const v = Number(stored<number>(SPLIT_KEY))
-    return v > 0.1 && v < 0.9 ? v : 0.4
+  $effect(() => store(LAYOUT_KEY, layout))
+
+  /** Mounted previews by area id. */
+  const previews: Record<string, Preview | null> = {}
+  /** Per area and view, where the view was, so it comes back there when its area is rebuilt. */
+  const memories = new Map<string, EditorMemory & PreviewMemory>()
+  /** The area of each kind used last, for commands that act on one view (zooming, adding a path). */
+  const lastArea: Partial<Record<ViewKind, string>> = {}
+
+  function memoryOf(id: string, view: ViewKind) {
+    const key = `${id}:${view}`
+    let m = memories.get(key)
+    if (!m) memories.set(key, (m = {}))
+    return m
   }
 
-  let main: HTMLElement
-  function onSplitDown(e: PointerEvent) {
-    const el = e.currentTarget as HTMLElement
-    el.setPointerCapture(e.pointerId)
-    const move = (ev: PointerEvent) => {
-      const r = main.getBoundingClientRect()
-      split = Math.min(0.8, Math.max(0.15, (ev.clientX - r.left) / r.width))
-    }
-    const up = () => {
-      el.removeEventListener('pointermove', move)
-      el.removeEventListener('pointerup', up)
-      store(SPLIT_KEY, split)
-    }
-    el.addEventListener('pointermove', move)
-    el.addEventListener('pointerup', up)
+  function allPreviews() {
+    return Object.values(previews).filter((p): p is Preview => !!p)
+  }
+
+  function activePreview(): Preview | undefined {
+    const id = lastArea.preview
+    return (id && previews[id]) || allPreviews()[0]
+  }
+
+  function splitHere(a: AreaNode, dir: Dir) {
+    const { root, added } = splitArea(layout, a.id, dir)
+    // The new area starts out looking where this one does.
+    memories.set(`${added}:${a.view}`, { ...memoryOf(a.id, a.view) })
+    layout = root
   }
 
   // --- Menu
@@ -557,16 +576,17 @@ loop {
         exportPng,
         setExportScale: (s) => (exportScale = s),
         quit: () => getCurrentWindow().close(),
-        undo: () => editor.undo(),
-        redo: () => editor.redo(),
+        undo: () => doc.undo(),
+        redo: () => doc.redo(),
         formatScene,
         addPath,
         setOverlay: (on) => (showOverlay = on),
         setHidden: (on) => (showHidden = on),
-        zoomIn: () => preview.zoomBy(1.25),
-        zoomOut: () => preview.zoomBy(1 / 1.25),
-        fit: () => preview.fit(),
-        actualSize: () => preview.actualSize(),
+        zoomIn: () => activePreview()?.zoomBy(1.25),
+        zoomOut: () => activePreview()?.zoomBy(1 / 1.25),
+        fit: () => activePreview()?.fit(),
+        actualSize: () => activePreview()?.actualSize(),
+        resetLayout: () => (layout = defaultLayout()),
       },
       Object.keys(examples),
       (path) => `${baseName(path)} — ${dirName(path)}`,
@@ -593,163 +613,76 @@ loop {
   })
 </script>
 
-<main bind:this={main} style:grid-template-columns="{split * 100}% 6px 1fr">
-  <section class="left">
-    <div class="code">
-      <Editor
-        bind:this={editor}
-        doc={text}
-        diagnostics={analysis.diagnostics}
-        onchange={onTextChange}
-        oncursor={onCursor}
-        onhistory={(u, r) => ((canUndo = u), (canRedo = r))}
+{#snippet area(a: AreaNode)}
+  <Area
+    area={a}
+    merges={mergeSides(layout, a.id)}
+    canClose={layout.type === 'split'}
+    onview={(v: ViewKind) => (layout = setView(layout, a.id, v))}
+    onsplit={(dir: Dir) => splitHere(a, dir)}
+    onmerge={(side: Side) => (layout = mergeArea(layout, a.id, side))}
+    onclose={() => (layout = closeArea(layout, a.id))}
+    onactivate={() => (lastArea[a.view] = a.id)}
+  >
+    {#if a.view === 'code'}
+      <Editor {doc} diagnostics={analysis.diagnostics} memory={memoryOf(a.id, a.view)} />
+    {:else if a.view === 'preview'}
+      <Preview
+        bind:this={previews[a.id]}
+        memory={memoryOf(a.id, a.view)}
+        {analysis}
+        {rendered}
+        stale={!analysis.ok}
+        {activePath}
+        {activePoint}
+        {showOverlay}
+        {showHidden}
+        onselect={onSelect}
+        ondragstart={onDragStart}
+        ondrag={onDrag}
+        ondragend={onDragEnd}
+        oninsert={onInsert}
+        ondelete={onDelete}
+        oncusp={onCusp}
+        onnudge={onNudge}
       />
-    </div>
-    <div class="problems" class:has-errors={errors > 0}>
-      <div class="summary">
-        {#if analysis.diagnostics.length === 0}
-          <span class="ok">✓ No problems</span>
-          <span class="dim">{analysis.width}×{analysis.height} · {analysis.paths.length} paths</span>
-        {:else}
-          <span>{errors} error{errors === 1 ? '' : 's'}, {warnings} warning{warnings === 1 ? '' : 's'}</span>
-        {/if}
-      </div>
-      {#if analysis.diagnostics.length}
-        <ul>
-          {#each analysis.diagnostics as d}
-            <li>
-              <button class="diag {d.severity}" onclick={() => { editor.select(d.range[0], d.range[1]); editor.focus() }}>
-                <span class="sev">{d.severity}</span>
-                <span class="msg">{d.message}{d.label ? ` — ${d.label}` : ''}</span>
-                {#if d.help}<span class="help">{d.help}</span>{/if}
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </div>
-  </section>
+    {:else}
+      <Problems
+        {analysis}
+        onpick={(r) => {
+          doc.select(r[0], r[1])
+          doc.focus()
+        }}
+      />
+    {/if}
+  </Area>
+{/snippet}
 
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="splitter" onpointerdown={onSplitDown}></div>
-
-  <section class="right">
-    <Preview
-      bind:this={preview}
-      {analysis}
-      {rendered}
-      stale={!analysis.ok}
-      {activePath}
-      {activePoint}
-      {showOverlay}
-      {showHidden}
-      onselect={onSelect}
-      ondragstart={onDragStart}
-      ondrag={onDrag}
-      ondragend={onDragEnd}
-      oninsert={onInsert}
-      ondelete={onDelete}
-      oncusp={onCusp}
-      onnudge={onNudge}
-    />
-    {#if toast}<div class="toast">{toast}</div>{/if}
-  </section>
+<main>
+  <Layout node={layout} {area} onresize={(id, sizes) => (layout = resizeSplit(layout, id, sizes))} />
+  {#if toast}<div class="toast">{toast}</div>{/if}
 </main>
 
 <style>
   main {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-  }
-  .left {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-  }
-  .code {
-    flex: 1;
-    min-height: 0;
-  }
-  .splitter {
-    background: var(--border);
-    cursor: col-resize;
-  }
-  .splitter:hover {
-    background: var(--accent);
-  }
-  .right {
     position: relative;
-    min-width: 0;
+    flex: 1;
     min-height: 0;
-  }
-  .problems {
-    border-top: 1px solid var(--border);
-    background: var(--panel-2);
-    max-height: 30%;
-    overflow: auto;
-    font-size: 12px;
-  }
-  .summary {
     display: flex;
-    justify-content: space-between;
-    padding: 6px 10px;
-    color: var(--muted);
-  }
-  .has-errors .summary {
-    color: var(--error);
-  }
-  .ok {
-    color: var(--ok);
-  }
-  .dim {
-    color: var(--muted);
-  }
-  .problems ul {
-    list-style: none;
-    margin: 0;
-    padding: 0 0 4px;
-  }
-  .diag {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 2px 8px;
-    width: 100%;
-    text-align: left;
-    background: none;
-    border: none;
-    border-radius: 0;
-    padding: 4px 10px;
-    color: var(--text);
-  }
-  .diag:hover {
-    background: var(--active-line);
-  }
-  .sev {
-    font: 600 10px var(--mono);
-    text-transform: uppercase;
-    padding-top: 2px;
-  }
-  .diag.error .sev {
-    color: var(--error);
-  }
-  .diag.warning .sev {
-    color: var(--warning);
-  }
-  .help {
-    grid-column: 2;
-    color: var(--muted);
+    padding: 4px;
+    background: var(--bg);
   }
   .toast {
     position: absolute;
     left: 50%;
-    bottom: 16px;
+    bottom: 20px;
     transform: translateX(-50%);
     background: var(--panel-2);
     border: 1px solid var(--border);
     padding: 6px 12px;
     border-radius: 6px;
     font-size: 12px;
+    pointer-events: none;
+    z-index: 50;
   }
 </style>
