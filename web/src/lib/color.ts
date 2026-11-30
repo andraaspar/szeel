@@ -89,3 +89,26 @@ export function cuspColors(): [number, number, number][] {
 export function css(l: number, c: number, h: number, a = 1): string {
   return `oklch(${l} ${c} ${h} / ${a})`
 }
+
+/**
+ * Blends two OKLCH colours with alpha as the renderer does: shorter-arc hue,
+ * a missing hue taken from the other colour, L and C premultiplied by alpha.
+ */
+export function lerpOklch(
+  [l0, c0, h0, a0]: [number, number, number, number],
+  [l1, c1, h1, a1]: [number, number, number, number],
+  f: number,
+): [number, number, number, number] {
+  const a = a0 + (a1 - a0) * f
+  if (a <= 0) return [0, 0, 0, 0]
+  const l = (l0 * a0 + (l1 * a1 - l0 * a0) * f) / a
+  const c = (c0 * a0 + (c1 * a1 - c0 * a0) * f) / a
+  let [ha, hb] = [h0, h1]
+  if (c0 <= 1e-5) ha = hb
+  else if (c1 <= 1e-5) hb = ha
+  let dh = hb - ha
+  if (dh > 180) dh -= 360
+  else if (dh < -180) dh += 360
+  const h = (((ha + dh * f) % 360) + 360) % 360
+  return [l, c, h, a]
+}

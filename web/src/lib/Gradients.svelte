@@ -1,13 +1,16 @@
 <script lang="ts">
   import type { PathInfo, StopColor } from './types'
-  import { stopKey } from './edits'
+  import { gradientEaseKey, gradientLinks, stopEaseKey, stopKey } from './edits'
+  import { easingOf, easingPath } from './easing'
 
   interface Props {
     /** The path whose gradients to show; null shows nothing. */
     path: PathInfo | null
     /** Selected stops, as `stopKey`s. */
     selected: Set<string>
-    onselect: (stops: Set<string>) => void
+    /** Selected easings, as `gradientEaseKey`s and `stopEaseKey`s. */
+    eases: Set<string>
+    onselect: (stops: Set<string>, eases: Set<string>) => void
     /**
      * A drag of the selected stops starts, moves, and ends. A move shifts the
      * gradients holding them by `dt` along `t` and the stops themselves by `dd`
@@ -18,18 +21,24 @@
     onmoveend: () => void
     /** Moves the selected stops by `dt` along `t` and `dd` in distance at once. */
     onnudge: (dt: number, dd: number) => void
+    /** Sets the selected easings back to linear. */
+    onclearease: () => void
   }
-  let { path, selected, onselect, onmovestart, onmove, onmoveend, onnudge }: Props = $props()
+  let { path, selected, eases, onselect, onmovestart, onmove, onmoveend, onnudge, onclearease }: Props = $props()
 
   /** Room on the left for the distance labels, and on the right. */
   const PADL = 40
   const PADR = 16
-  const TOP = 10
+  /** Above the strips, a lane for the easings between gradients. */
+  const TOP = 30
+  const LANE = 14
   const AXIS = 20
   /** Width of a gradient's strip, and size of a stop's handle. */
   const STRIP = 12
   const HW = 20
   const HH = 9
+  /** Size of an easing's marker. */
+  const EM = 14
 
   let width = $state(0)
   let height = $state(0)
@@ -94,21 +103,53 @@
     })
   }
 
+  /** The easings between gradients: a line in the lane above from each gradient to the next, and a marker halfway. */
+  const links = $derived.by(() => {
+    if (!path) return []
+    return gradientLinks(path).map((l) => {
+      const end = l.lo + l.period
+      const segs: [number, number][] = l.to <= end ? [[l.from, l.to]] : [[l.from, end], [l.lo, l.to - l.period]]
+      const mid = (l.from + l.to) / 2
+      return { ...l, segs, mid: mid >= end ? mid - l.period : mid }
+    })
+  })
+
+  /** The markers of the easings between a gradient's stops, beside its strip, halfway between the stops. */
+  function stopEases(colors: StopColor[]) {
+    return colors.slice(0, -1).map((c, si) => {
+      const [a, b] = [y(c.d ?? 0), y(colors[si + 1].d ?? 0)]
+      return { c, si, top: Math.min(a, b), bottom: Math.max(a, b), my: (a + b) / 2 }
+    })
+  }
+
+  /** How an easing's marker looks: its glyph, whether it is linear, and whether it is invalid. */
+  function marker(value: string | null, er: unknown) {
+    const e = easingOf(value)
+    const bad = !e || (er !== null && value === null)
+    return { d: e ? easingPath(e, 2.5, 2.5, EM - 5, EM - 5, 16) : '', linear: !bad && e?.kind === 'linear', bad }
+  }
+
   // --- Pointer handling
+
+  /** What a click with no drag does on release: keep only this stop or easing selected, or drop it. */
+  type Click = { kind: 'stop' | 'ease'; key: string }
 
   type Gesture = {
     pointer: number
     x: number
     y: number
     moved: boolean
-    /** Stop to keep alone (or drop) if this was a click. */
-    click: string | null
+    click: Click | null
+    /** Whether moving the pointer drags the selected stops. */
+    drags: boolean
   }
   let gesture: Gesture | null = null
 
-  function grab(e: PointerEvent, click: string | null) {
+  const none = () => new Set<string>()
+
+  function grab(e: PointerEvent, click: Click | null, drags = true) {
     host.setPointerCapture(e.pointerId)
-    gesture = { pointer: e.pointerId, x: e.clientX, y: e.clientY, moved: false, click }
+    gesture = { pointer: e.pointerId, x: e.clientX, y: e.clientY, moved: false, click, drags }
   }
 
   function onHandleDown(e: PointerEvent, gi: number, si: number) {
@@ -117,19 +158,40 @@
     e.preventDefault()
     host.focus()
     const key = stopKey(gi, si)
-    let click: string | null = null
+    let click: Click | null = null
     if (e.ctrlKey || e.metaKey) {
       const next = new Set(selected)
       if (!next.delete(key)) next.add(key)
-      onselect(next)
+      onselect(next, eases)
     } else if (e.shiftKey) {
-      onselect(new Set([...selected, key]))
+      onselect(new Set([...selected, key]), eases)
     } else if (selected.has(key)) {
-      click = key // Keep the selection for a drag; a plain click narrows it.
+      click = { kind: 'stop', key } // Keep the selection for a drag; a plain click narrows it.
     } else {
-      onselect(new Set([key]))
+      onselect(new Set([key]), none())
     }
     grab(e, click)
+  }
+
+  /** Clicking an easing's marker selects that easing, for the Easing view. */
+  function onEaseDown(e: PointerEvent, key: string) {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    host.focus()
+    let click: Click | null = null
+    if (e.ctrlKey || e.metaKey) {
+      const next = new Set(eases)
+      if (!next.delete(key)) next.add(key)
+      onselect(selected, next)
+    } else if (e.shiftKey) {
+      onselect(selected, new Set([...eases, key]))
+    } else if (eases.has(key)) {
+      click = { kind: 'ease', key }
+    } else {
+      onselect(none(), new Set([key]))
+    }
+    grab(e, click, false)
   }
 
   /** Grabbing a strip takes the whole gradient. */
@@ -139,20 +201,20 @@
     e.preventDefault()
     host.focus()
     const keys = path.gradients[gi].colors.map((_, si) => stopKey(gi, si))
-    if (e.ctrlKey || e.metaKey || e.shiftKey) onselect(new Set([...selected, ...keys]))
-    else onselect(new Set(keys))
+    if (e.ctrlKey || e.metaKey || e.shiftKey) onselect(new Set([...selected, ...keys]), eases)
+    else onselect(new Set(keys), none())
     grab(e, null)
   }
 
   function onHandleDblClick(gi: number) {
     if (!path) return
-    onselect(new Set(path.gradients[gi].colors.map((_, si) => stopKey(gi, si))))
+    onselect(new Set(path.gradients[gi].colors.map((_, si) => stopKey(gi, si))), none())
   }
 
   function onBackgroundDown(e: PointerEvent) {
     if (e.button !== 0) return
     host.focus()
-    if (!(e.ctrlKey || e.metaKey || e.shiftKey)) onselect(new Set())
+    if (!(e.ctrlKey || e.metaKey || e.shiftKey)) onselect(none(), none())
   }
 
   function onMove(e: PointerEvent) {
@@ -160,7 +222,7 @@
     let dx = e.clientX - gesture.x
     let dy = e.clientY - gesture.y
     if (!gesture.moved) {
-      if (Math.abs(dx) + Math.abs(dy) < 3 || !selected.size) return
+      if (Math.abs(dx) + Math.abs(dy) < 3 || !selected.size || !gesture.drags) return
       gesture.moved = true
       frozen = scale
       onmovestart()
@@ -185,14 +247,22 @@
       return onmoveend()
     }
     if (g.click) {
-      // Clicking the only selected stop deselects it; one of several keeps it alone.
-      onselect(selected.size === 1 ? new Set() : new Set([g.click]))
+      // Clicking the only thing selected deselects it; one of several keeps it alone.
+      const alone = selected.size + eases.size === 1
+      const only = alone ? none() : new Set([g.click.key])
+      if (g.click.kind === 'stop') onselect(only, none())
+      else onselect(none(), only)
     }
   }
 
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      onselect(new Set())
+      onselect(none(), none())
+      return
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && eases.size) {
+      e.preventDefault()
+      onclearease()
       return
     }
     if (!selected.size) return
@@ -248,8 +318,32 @@
         <span class="span" class:off={!valid(s.from + 0.5)} style:left="{x(s.from + 0.5)}px">{s.label}</span>
       {/each}
     </div>
+    {#each links as l (l.g)}
+      {@const key = gradientEaseKey(l.g)}
+      {@const g = path.gradients[l.g]}
+      {@const m = marker(g.ease, g.er)}
+      {@const sel = eases.has(key)}
+      {#each l.segs as [a, b]}
+        <div class="link" class:sel class:on={!m.linear} style:left="{x(a)}px" style:width="{x(b) - x(a)}px" style:top="{LANE}px"></div>
+      {/each}
+      <div
+        class="ease"
+        class:sel
+        class:linear={m.linear}
+        class:bad={m.bad}
+        style:left="{x(l.mid) - EM / 2}px"
+        style:top="{LANE - EM / 2}px"
+        role="option"
+        aria-selected={sel}
+        tabindex="-1"
+        title="easing from gradient {g.t} to gradient {path.gradients[l.next].t}: {g.ease ?? (g.er ? 'not a string' : 'no (linear)')}"
+        onpointerdown={(e) => onEaseDown(e, key)}
+      >
+        <svg width={EM} height={EM} aria-hidden="true"><path d={m.d} /></svg>
+      </div>
+    {/each}
     {#each path.gradients as g, gi}
-      {@const any = g.colors.some((_, si) => selected.has(stopKey(gi, si)))}
+      {@const any = g.colors.some((_, si) => selected.has(stopKey(gi, si))) || g.colors.some((_, si) => eases.has(stopEaseKey(gi, si)))}
       <div class="gradient" class:any class:ignored={!valid(g.t)}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
@@ -258,6 +352,28 @@
           title="gradient {g.t}: drag to move it along t"
           onpointerdown={(e) => onStripDown(e, gi)}
         ></div>
+        {#each stopEases(g.colors) as { c, si, top, bottom, my } (si)}
+          {@const key = stopEaseKey(gi, si)}
+          {@const m = marker(c.ease, c.er)}
+          {@const sel = eases.has(key)}
+          {@const ex = x(g.t) - HW / 2 - EM / 2 - 4}
+          <div class="bracket" class:sel class:on={!m.linear} style:left="{ex}px" style:top="{top}px" style:height="{bottom - top}px"></div>
+          <div
+            class="ease"
+            class:sel
+            class:linear={m.linear}
+            class:bad={m.bad}
+            style:left="{ex - EM / 2}px"
+            style:top="{my - EM / 2}px"
+            role="option"
+            aria-selected={sel}
+            tabindex="-1"
+            title="easing from stop {si} to stop {si + 1}: {c.ease ?? (c.er ? 'not a string' : 'no (linear)')}"
+            onpointerdown={(e) => onEaseDown(e, key)}
+          >
+            <svg width={EM} height={EM} aria-hidden="true"><path d={m.d} /></svg>
+          </div>
+        {/each}
         {#each handles(g.colors) as { c, si, hy, dx } (si)}
           {@const sel = selected.has(stopKey(gi, si))}
           <div
@@ -383,6 +499,73 @@
   }
   .handle.bad {
     box-shadow: 0 0 0 1.5px var(--error);
+  }
+  .link {
+    position: absolute;
+    height: 0;
+    border-top: 1px dashed var(--muted);
+    opacity: 0.45;
+    pointer-events: none;
+  }
+  .link.on {
+    border-top-style: solid;
+    opacity: 0.8;
+  }
+  .bracket {
+    position: absolute;
+    width: 0;
+    border-left: 1px dashed var(--muted);
+    opacity: 0.45;
+    pointer-events: none;
+  }
+  .bracket.on {
+    border-left-style: solid;
+    opacity: 0.8;
+  }
+  .link.sel,
+  .bracket.sel {
+    border-color: var(--accent);
+    opacity: 1;
+  }
+  .ease {
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    box-sizing: border-box;
+    border-radius: 3px;
+    background: var(--panel-2);
+    box-shadow: 0 0 0 1px var(--border);
+    cursor: pointer;
+  }
+  .ease svg {
+    display: block;
+  }
+  .ease path {
+    fill: none;
+    stroke: var(--text);
+    stroke-width: 1.3;
+    stroke-linejoin: round;
+  }
+  .ease.linear {
+    opacity: 0.55;
+  }
+  .ease.linear path {
+    stroke: var(--muted);
+  }
+  .ease:hover {
+    opacity: 1;
+    box-shadow: 0 0 0 1px var(--muted);
+  }
+  .ease.bad {
+    box-shadow: 0 0 0 1.5px var(--error);
+  }
+  .ease.sel {
+    opacity: 1;
+    box-shadow: 0 0 0 2px var(--accent);
+    z-index: 2;
+  }
+  .ease.sel path {
+    stroke: var(--accent);
   }
   .handle.sel {
     box-shadow:

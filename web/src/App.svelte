@@ -14,6 +14,7 @@
   import Elements from './lib/Elements.svelte'
   import Gradients from './lib/Gradients.svelte'
   import ColorPicker from './lib/ColorPicker.svelte'
+  import EasingEditor from './lib/EasingEditor.svelte'
   import type { Lch } from './lib/color'
   import * as backend from './lib/backend'
   import { installMenu } from './lib/menu'
@@ -24,6 +25,8 @@
   import {
     decimalsIn,
     deletePoint,
+    gradientEaseKey,
+    gradientLinks,
     insertPoint,
     layoutChanges,
     moveGradient,
@@ -32,8 +35,11 @@
     newPath,
     nodeKey,
     parseKey,
+    parseEaseKey,
     pathAt,
+    setEase,
     setStopColor,
+    stopEaseKey,
     stopKey,
     toggleCusp,
   } from './lib/edits'
@@ -41,7 +47,7 @@
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
-  import type { Analysis, GradientInfo, PointInfo, StopColor } from './lib/types'
+  import type { Analysis, EaseSite, GradientInfo, PointInfo, StopColor } from './lib/types'
 
   // --- Examples and new scenes
 
@@ -121,6 +127,8 @@ loop {
   let selNodes = $state.raw(new Set<string>())
   /** Selected stops of the gradient path, as `stopKey`s. */
   let selStops = $state.raw(new Set<string>())
+  /** Selected easings of the gradient path, as `gradientEaseKey`s and `stopEaseKey`s. */
+  let selEases = $state.raw(new Set<string>())
   /** Where the user put the transformation centre; null for the image centre. */
   let pivotAt = $state<{ x: number; y: number } | null>(null)
   let showOverlay = $state(true)
@@ -160,6 +168,36 @@ loop {
   })
   /** The colour the colour picker shows: the first selected stop's. */
   const pickerColor = $derived(selectedColors.find((c) => c.lcha)?.lcha ?? null)
+
+  /** A selected easing: where it is written, and what it eases between. */
+  interface EaseTarget {
+    site: EaseSite
+    label: string
+    from: [number, number, number, number] | null
+    to: [number, number, number, number] | null
+  }
+
+  /** The selected easings, in file order: between gradients, then between stops. */
+  const selectedEases = $derived.by((): EaseTarget[] => {
+    const path = analysis.paths[gradientPath]
+    if (!path) return []
+    const links = gradientLinks(path)
+    const fmtT = (t: number) => String(Number(t.toFixed(4)))
+    return [...selEases]
+      .map(parseEaseKey)
+      .sort((a, b) => a[0] - b[0] || (a[1] ?? -1) - (b[1] ?? -1))
+      .flatMap(([gi, si]): EaseTarget[] => {
+        const g = path.gradients[gi]
+        if (!g) return []
+        if (si === null) {
+          const next = path.gradients[links.find((l) => l.g === gi)?.next ?? -1]
+          return [{ site: g, label: `Gradient ${fmtT(g.t)} → ${next ? fmtT(next.t) : '?'}`, from: null, to: null }]
+        }
+        const [c, d] = [g.colors[si], g.colors[si + 1]]
+        if (!c || !d) return []
+        return [{ site: c, label: `Gradient ${fmtT(g.t)}: stop ${si} → ${si + 1}`, from: c.lcha, to: d.lcha }]
+      })
+  })
 
   $effect(() => {
     getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${fileName}${filePath ? ` — ${dirName(filePath)}` : ''} — szeel`)
@@ -259,6 +297,12 @@ loop {
       return st < (gs[g]?.colors.length ?? 0)
     })
     if (stops.length !== selStops.size) selStops = new Set(stops)
+    const links = analysis.paths[gradientPath] ? gradientLinks(analysis.paths[gradientPath]) : []
+    const eases = [...selEases].filter((k) => {
+      const [g, st] = parseEaseKey(k)
+      return st === null ? links.some((l) => l.g === g) : st + 1 < (gs[g]?.colors.length ?? 0)
+    })
+    if (eases.length !== selEases.size) selEases = new Set(eases)
   }
 
   /** The user put the cursor somewhere in the code: select the path (and node) it is in. */
@@ -270,10 +314,17 @@ loop {
     selPaths = new Set([pi])
     selNodes = new Set(j >= 0 ? [nodeKey(pi, j)] : [])
     const stops: string[] = []
-    analysis.paths[pi].gradients.forEach((g, gi) =>
-      g.colors.forEach((c, si) => pos >= c.node[0] && pos <= c.node[1] && stops.push(stopKey(gi, si))),
-    )
+    const eases: string[] = []
+    const inside = (r: [number, number] | null) => !!r && pos >= r[0] && pos <= r[1]
+    analysis.paths[pi].gradients.forEach((g, gi) => {
+      if (inside(g.er)) eases.push(gradientEaseKey(gi))
+      g.colors.forEach((c, si) => {
+        if (inside(c.node)) stops.push(stopKey(gi, si))
+        if (inside(c.er) && si + 1 < g.colors.length) eases.push(stopEaseKey(gi, si))
+      })
+    })
     selStops = new Set(stops)
+    selEases = new Set(eases)
     revealElement(pi)
   }
 
@@ -287,7 +338,10 @@ loop {
   function selectPaths(paths: Set<number>) {
     const before = gradientPath
     selPaths = paths
-    if (gradientPath !== before) selStops = new Set()
+    if (gradientPath !== before) {
+      selStops = new Set()
+      selEases = new Set()
+    }
     selNodes = new Set([...selNodes].filter((k) => paths.has(parseKey(k)[0])))
     if (!current() || paths.size !== 1) return
     const p = analysis.paths[[...paths][0]]
@@ -301,12 +355,21 @@ loop {
     if (p) doc.select(p.nr[0], p.nr[1])
   }
 
-  function selectStops(stops: Set<string>) {
+  function selectStops(stops: Set<string>, eases: Set<string>) {
     selStops = stops
-    if (!current() || stops.size !== 1) return
-    const [g, st] = parseKey([...stops][0])
-    const c = analysis.paths[gradientPath]?.gradients[g]?.colors[st]
-    if (c) doc.select(c.node[0], c.node[1])
+    selEases = eases
+    if (!current() || stops.size + eases.size !== 1) return
+    const gs = analysis.paths[gradientPath]?.gradients ?? []
+    if (stops.size) {
+      const [g, st] = parseKey([...stops][0])
+      const c = gs[g]?.colors[st]
+      if (c) doc.select(c.node[0], c.node[1])
+      return
+    }
+    // An easing: its `ease=…`, or where one would go.
+    const [g, st] = parseEaseKey([...eases][0])
+    const site = st === null ? gs[g] : gs[g]?.colors[st]
+    if (site) doc.select(site.er?.[0] ?? site.ea, site.er?.[1] ?? site.ea)
   }
 
   // --- Gradient interactions
@@ -427,6 +490,38 @@ loop {
     const changes = colorChanges(selectedColors, lch, a)
     if (changes.length) doc.apply(changes)
     if (lch) rememberColor(lch)
+  }
+
+  // --- Easings
+
+  /** The easings being dragged, and the text their ranges index into. */
+  let easing: { sites: EaseSite[]; text: string } | null = null
+
+  function easeChanges(sites: EaseSite[], src: string, value: string | null): Change[] {
+    return sites.flatMap((s) => setEase(src, s, value) ?? [])
+  }
+
+  function onEaseStart() {
+    if (!current() || !selectedEases.length) return
+    easing = { sites: selectedEases.map((e) => e.site), text }
+    dragging = [] // As for a drag of nodes: preview-scale renders, and the cursor leaves the selection alone.
+    doc.beginTransient()
+  }
+
+  function onEaseChange(value: string) {
+    if (easing) doc.transient(easeChanges(easing.sites, easing.text, value))
+  }
+
+  function onEaseEnd() {
+    if (!easing) return
+    easing = null
+    onMoveEnd()
+  }
+
+  function onEaseSet(value: string | null) {
+    if (!current()) return
+    const changes = easeChanges(selectedEases.map((e) => e.site), text, value)
+    if (changes.length) doc.apply(changes)
   }
 
   function onEscape() {
@@ -911,11 +1006,27 @@ loop {
       <Gradients
         path={analysis.paths[gradientPath] ?? null}
         selected={selStops}
+        eases={selEases}
         onselect={selectStops}
         onmovestart={onGradientMoveStart}
         onmove={onGradientMove}
         onmoveend={onGradientMoveEnd}
         onnudge={onGradientNudge}
+        onclearease={() => onEaseSet(null)}
+      />
+    {:else if a.view === 'easing'}
+      {@const first = selectedEases[0]}
+      <EasingEditor
+        value={first?.site.ease ?? null}
+        notString={!!first && first.site.er !== null && first.site.ease === null}
+        count={selectedEases.length}
+        label={first?.label ?? ''}
+        from={first?.from ?? null}
+        to={first?.to ?? null}
+        onstart={onEaseStart}
+        onchange={onEaseChange}
+        onend={onEaseEnd}
+        onset={onEaseSet}
       />
     {:else if a.view === 'color'}
       <ColorPicker

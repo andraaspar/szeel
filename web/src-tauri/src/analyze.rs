@@ -108,6 +108,32 @@ struct GradientInfo {
     stops: Vec<f64>,
     /// Every `stop` node, in file order, so indices match `target=n`.
     colors: Vec<StopColor>,
+    /// Its easing into the next gradient along `t`.
+    #[serde(flatten)]
+    ease: Ease,
+}
+
+/// The `ease=…` property of a `gradient` or `stop`, for showing and editing it.
+#[derive(Serialize)]
+struct Ease {
+    /// The value, if it is a string; `None` if there is none or it isn't a string.
+    ease: Option<String>,
+    /// Source range of the whole `ease=…` entry, if there is one.
+    er: Option<[usize; 2]>,
+    /// Where a new `ease=…` goes: the end of the node's last entry.
+    ea: usize,
+}
+
+impl Ease {
+    fn of(node: &KdlNode, off: &Offsets) -> Ease {
+        let entry = node.entries().iter().rfind(|e| e.name().is_some_and(|n| n.value() == "ease"));
+        let end = node.entries().last().map(|e| e.span()).unwrap_or(node.name().span());
+        Ease {
+            ease: entry.and_then(|e| e.value().as_string()).map(str::to_owned),
+            er: entry.map(|e| off.range(e.span())),
+            ea: off.map(end.offset() + end.len()),
+        }
+    }
 }
 
 /// A `stop` of a gradient, for showing and editing its colour.
@@ -121,6 +147,9 @@ struct StopColor {
     lcha: Option<[f64; 4]>,
     /// Source ranges of the values (distance, L, C, H and alpha, as far as given).
     args: Vec<[usize; 2]>,
+    /// Its easing into the next stop.
+    #[serde(flatten)]
+    ease: Ease,
 }
 
 /// An element of the scene as it stands in the file, for the element list.
@@ -315,6 +344,7 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
                         d: get(0),
                         lcha,
                         args: s.entries().iter().filter(|e| e.name().is_none()).map(|e| off.range(e.span())).collect(),
+                        ease: Ease::of(s, off),
                     }
                 })
                 .collect();
@@ -326,6 +356,7 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
                 origin: ray.map(|r| r.0),
                 dir: ray.map(|r| r.1),
                 stops,
+                ease: Ease::of(g, off),
             })
         })
         .collect();
@@ -457,6 +488,29 @@ mod tests {
         assert_eq!(g["colors"][1]["d"], 4.0);
         let args: Vec<&str> = g["colors"][1]["args"].as_array().unwrap().iter().map(r).collect();
         assert_eq!(args, ["4", "0", "0", "0", "0"]);
+    }
+
+    #[test]
+    fn easing() {
+        let src = "image width=10 height=10\npath {\n    node 0 0\n    node 9 0\n    gradient 1 ease=in {\n        stop 0 0 0 0 ease=\"steps(3)\" target=1 // c\n        stop 2 0 0 0 1;\n        stop 4 0 0 0 ease=1\n    }\n    gradient 3 { stop 0 0 0 0; }\n}\n";
+        let a = serde_json::to_value(analyze(src)).unwrap();
+        let r = |v: &serde_json::Value| &src[v[0].as_u64().unwrap() as usize..v[1].as_u64().unwrap() as usize];
+        let at = |v: &serde_json::Value| &src[..v.as_u64().unwrap() as usize];
+        let g = &a["paths"][0]["gradients"];
+        assert_eq!(g[0]["ease"], "in");
+        assert_eq!(r(&g[0]["er"]), "ease=in");
+        assert!(at(&g[0]["ea"]).ends_with("gradient 1 ease=in"));
+        assert_eq!(g[1]["ease"], serde_json::Value::Null);
+        assert_eq!(g[1]["er"], serde_json::Value::Null);
+        assert!(at(&g[1]["ea"]).ends_with("gradient 3"));
+        let c = &g[0]["colors"];
+        assert_eq!(c[0]["ease"], "steps(3)");
+        assert_eq!(r(&c[0]["er"]), "ease=\"steps(3)\"");
+        assert!(at(&c[0]["ea"]).ends_with("target=1"));
+        assert!(at(&c[1]["ea"]).ends_with("stop 2 0 0 0 1"));
+        // Not a string: no value, but the entry is there to replace.
+        assert_eq!(c[2]["ease"], serde_json::Value::Null);
+        assert_eq!(r(&c[2]["er"]), "ease=1");
     }
 
     #[test]

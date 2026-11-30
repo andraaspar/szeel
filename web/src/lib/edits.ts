@@ -1,4 +1,4 @@
-import type { GradientInfo, PathInfo, PointInfo, StopColor } from './types'
+import type { EaseSite, GradientInfo, PathInfo, PointInfo, StopColor } from './types'
 
 /** One text replacement, in the coordinates of the text it applies to. */
 export interface Change {
@@ -231,4 +231,83 @@ export function setStopColor(c: StopColor, lch: [number, number, number] | null,
     else if (v !== '1') changes.push({ from: c.args[3][1], to: c.args[3][1], insert: ` ${v}` })
   }
   return changes
+}
+
+/** Words KDL reads as something other than a string when written bare. */
+const KDL_RESERVED = new Set(['true', 'false', 'null', 'inf', 'nan'])
+
+/** An `ease` value as KDL: bare where that reads back as the same string, quoted otherwise. */
+function kdlString(v: string): string {
+  return /^[a-z][a-z-]*$/.test(v) && !KDL_RESERVED.has(v) ? v : JSON.stringify(v)
+}
+
+/**
+ * Sets the easing of a `gradient` or `stop` to `value`, or removes it for
+ * `no` (linear, the default) or null. Null if nothing changes.
+ */
+export function setEase(text: string, site: EaseSite, value: string | null): Change | null {
+  if (value === null || value === 'no') {
+    if (!site.er) return null
+    let from = site.er[0]
+    while (from > 0 && /[ \t]/.test(text[from - 1])) from--
+    return { from, to: site.er[1], insert: '' }
+  }
+  const entry = `ease=${kdlString(value)}`
+  if (site.er) return text.slice(site.er[0], site.er[1]) === entry ? null : { from: site.er[0], to: site.er[1], insert: entry }
+  return { from: site.ea, to: site.ea, insert: ` ${entry}` }
+}
+
+/** Names the easing of gradient `g` of a path into the next gradient, for sets of selected easings. */
+export function gradientEaseKey(g: number): string {
+  return `g:${g}`
+}
+
+/** Names the easing from stop `s` of gradient `g` into the next stop. */
+export function stopEaseKey(g: number, s: number): string {
+  return `s:${g}:${s}`
+}
+
+/** Reads back an easing key: the gradient, and the stop (null for the gradient's own easing). */
+export function parseEaseKey(key: string): [number, number | null] {
+  const [kind, g, s] = key.split(':')
+  return [Number(g), kind === 's' ? Number(s) : null]
+}
+
+/** A gradient's easing into the next gradient along `t`, in the loop of `t` they share. */
+export interface GradientLink {
+  /** The gradient easing, and the next one, by index. */
+  g: number
+  next: number
+  /** From the gradient's `t` to the next one's, which is past the end of the loop where it wraps round. */
+  from: number
+  to: number
+  /** Where the loop starts, and its length. */
+  lo: number
+  period: number
+}
+
+/**
+ * Which gradient each gradient of a path eases into, as the renderer has it:
+ * gradients ease into the next along `t`, the last of a loop (the whole
+ * of an open path, or one side of a closed one) round to the first. A
+ * gradient alone in its loop has nothing to ease into.
+ */
+export function gradientLinks(path: PathInfo): GradientLink[] {
+  const loops = path.closed
+    ? [
+        [1, 1],
+        [3, 1],
+      ]
+    : [[0, 4]]
+  return loops.flatMap(([lo, period]) => {
+    const gs = path.gradients
+      .map((g, i) => ({ t: g.t, i }))
+      .filter(({ t }) => t >= lo && t < lo + period)
+      .sort((a, b) => a.t - b.t)
+    if (gs.length < 2) return []
+    return gs.map((a, j) => {
+      const b = gs[(j + 1) % gs.length]
+      return { g: a.i, next: b.i, from: a.t, to: j + 1 < gs.length ? b.t : b.t + period, lo, period }
+    })
+  })
 }

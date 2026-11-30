@@ -7,7 +7,7 @@
  * Every function here returns a new tree rather than changing the one it's given.
  */
 
-export type ViewKind = 'code' | 'preview' | 'problems' | 'elements' | 'gradients' | 'color'
+export type ViewKind = 'code' | 'preview' | 'problems' | 'elements' | 'gradients' | 'color' | 'easing'
 
 export const VIEWS: readonly { kind: ViewKind; label: string }[] = [
   { kind: 'preview', label: 'Preview' },
@@ -16,6 +16,7 @@ export const VIEWS: readonly { kind: ViewKind; label: string }[] = [
   { kind: 'elements', label: 'Elements' },
   { kind: 'gradients', label: 'Gradients' },
   { kind: 'color', label: 'Color' },
+  { kind: 'easing', label: 'Easing' },
 ]
 
 /** `row` places children side by side; `column` stacks them. */
@@ -55,14 +56,18 @@ const split = (dir: Dir, children: LayoutNode[], sizes: number[]): SplitNode => 
 })
 
 /**
- * Code above problems on the left, the preview above gradients in the middle,
- * the element list above the colour picker on the right.
+ * Code above problems on the left, the preview in the middle above gradients
+ * and easing side by side, the element list above the colour picker on the right.
  */
 export function defaultLayout(): LayoutNode {
   return split(
     'row',
-    [split('column', [area('code'), area('problems')], [0.8, 0.2]), split('column', [area('preview'), area('gradients')], [0.75, 0.25]), split('column', [area('elements'), area('color')], [0.45, 0.55])],
-    [0.32, 0.46, 0.22],
+    [
+      split('column', [area('code'), area('problems')], [0.8, 0.2]),
+      split('column', [area('preview'), split('row', [area('gradients'), area('easing')], [0.62, 0.38])], [0.68, 0.32]),
+      split('column', [area('elements'), area('color')], [0.45, 0.55]),
+    ],
+    [0.3, 0.48, 0.22],
   )
 }
 

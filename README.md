@@ -160,7 +160,7 @@ text. Edit → Format Document (Ctrl+Shift+F) lays the text out one node per
 line with four-space indents, keeping comments and blank lines between nodes.
 
 The window is divided into areas, as in Blender. The dropdown at the top
-left of each area picks what it shows (Preview, Code, Problems, Elements, Gradients or Color) and splits
+left of each area picks what it shows (Preview, Code, Problems, Elements, Gradients, Color or Easing) and splits
 it in two, merges it with a neighbour of the same width or height, or closes
 it. Drag the gaps between areas to resize them. Any view can be open in
 several areas at once: each preview pans and zooms on its own, and every code
@@ -176,11 +176,27 @@ held. Stops never pass their neighbours. Ctrl- or Shift-click to select several
 stops, and click a strip or double-click a stop to take its whole gradient.
 The arrow keys nudge the selection too.
 
+Easings are shown between the things they ease, not on them: a small marker
+of the curve beside each strip, halfway between two stops, for the easing
+from one stop to the next; and a marker in the lane above the strips, halfway
+along the line from each gradient to the one it eases into (the last of a
+loop wraps round to the first), for the easing between gradients. Linear
+easings show faintly, with a dashed line. Click a marker to select that
+easing (Ctrl- or Shift-click for several), and Delete sets the selected
+easings back to linear.
+
 The Color view sets the colour of the selected stops: drag round the hue ring,
 or in the triangle (black, white and the most colourful sRGB colour of that
 hue) for lightness and chroma; the ramp below sets alpha, and the fields take
 exact OKLCH values. The last 20 colours picked (without alpha) are listed
 below for reuse.
+
+The Easing view edits the selected easings: it graphs the curve, with the
+colours it blends between below it (grey for an easing between gradients).
+Drag the two control points to shape a `cubic-bezier` (a linear easing
+becomes one as you drag), pick a preset (linear, ease, in, out, in-out, steps,
+step-start or step-end), set the control points or the number and position
+of steps exactly, or type any `ease` value. Linear removes the `ease=…`.
 
 The UI (`web/src`, Svelte) does the editing; the Rust side
 (`web/src-tauri`) parses and renders with the `szeel` crate, natively and in

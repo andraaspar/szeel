@@ -36,8 +36,18 @@ export interface PathInfo {
   gradients: GradientInfo[]
 }
 
-/** Where a gradient sits on its path. */
-export interface GradientInfo {
+/** The `ease=…` property of a `gradient` or `stop`. */
+export interface EaseSite {
+  /** The value, if it is a string; null if there is none or it isn't a string. */
+  ease: string | null
+  /** The whole `ease=…` entry, if there is one. */
+  er: Range | null
+  /** Where a new `ease=…` goes: the end of the node's last entry. */
+  ea: number
+}
+
+/** Where a gradient sits on its path, and its easing into the next gradient along `t`. */
+export interface GradientInfo extends EaseSite {
   t: number
   /** The whole `gradient` node, and its `t` value. */
   node: Range
@@ -51,7 +61,8 @@ export interface GradientInfo {
   colors: StopColor[]
 }
 
-export interface StopColor {
+/** A `stop`, with its easing into the next stop. */
+export interface StopColor extends EaseSite {
   /** The whole `stop` node. */
   node: Range
   /** The distance; null if the stop doesn't give it as a number. */
