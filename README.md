@@ -165,8 +165,7 @@ it in two, merges it with a neighbour of the same width or height, or closes
 it. Drag the gaps between areas to resize them. Any view can be open in
 several areas at once: each preview pans and zooms on its own, and every code
 view edits the same text with one undo history. The layout is kept between
-sessions (until a new version changes the default, which it then starts
-from once); View → Reset Layout restores the default.
+sessions; View → Reset Layout restores the default.
 
 The Gradients view shows the gradients of the first selected path, side by
 side at their `t`, each as a strip of its colours with a handle for every stop

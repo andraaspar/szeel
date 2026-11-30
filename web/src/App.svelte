@@ -75,12 +75,7 @@ loop {
   // --- Stored between sessions
 
   const DRAFT_KEY = 'szeel-editor:draft'
-  /**
-   * Bump the number when the default layout gains a view, so a layout kept
-   * from before is dropped once and the new default shows.
-   */
-  const LAYOUT_KEY = 'szeel-editor:layout:2'
-  const OLD_LAYOUT_KEYS = ['szeel-editor:layout']
+  const LAYOUT_KEY = 'szeel-editor:layout'
   const RECENT_KEY = 'szeel-editor:recent'
   const MAX_RECENT = 10
   const COLORS_KEY = 'szeel-editor:colors'
@@ -131,13 +126,6 @@ loop {
   let showOverlay = $state(true)
   let exportScale = $state(1)
   let toast = $state<string | null>(null)
-  for (const key of OLD_LAYOUT_KEYS) {
-    try {
-      localStorage.removeItem(key)
-    } catch {
-      /* storage unavailable */
-    }
-  }
   let layout = $state.raw<LayoutNode>(parseLayout(stored(LAYOUT_KEY)) ?? defaultLayout())
   let recent = $state<string[]>(stored<string[]>(RECENT_KEY)?.filter((p) => typeof p === 'string') ?? [])
   /** Colours picked lately, newest first, without alpha. */
