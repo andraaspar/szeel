@@ -160,12 +160,27 @@ text. Edit → Format Document (Ctrl+Shift+F) lays the text out one node per
 line with four-space indents, keeping comments and blank lines between nodes.
 
 The window is divided into areas, as in Blender. The dropdown at the top
-left of each area picks what it shows (Preview, Code, Problems, Elements or Gradients) and splits
+left of each area picks what it shows (Preview, Code, Problems, Elements, Gradients or Color) and splits
 it in two, merges it with a neighbour of the same width or height, or closes
 it. Drag the gaps between areas to resize them. Any view can be open in
 several areas at once: each preview pans and zooms on its own, and every code
 view edits the same text with one undo history. The layout is kept between
 sessions; View → Reset Layout restores the default.
+
+The Gradients view shows the gradients of the first selected path, side by
+side at their `t`, each as a strip of its colours with a handle for every stop
+at its distance from the path (0 at the bottom). Drag a stop sideways to move
+its gradient along `t`, or up and down to change its distance; the drag
+follows whichever way the pointer has gone further, or both ways with Ctrl
+held. Stops never pass their neighbours. Ctrl- or Shift-click to select several
+stops, and click a strip or double-click a stop to take its whole gradient.
+The arrow keys nudge the selection too.
+
+The Color view sets the colour of the selected stops: drag round the hue ring,
+or in the triangle (black, white and the most colourful sRGB colour of that
+hue) for lightness and chroma; the ramp below sets alpha, and the fields take
+exact OKLCH values. The last 20 colours picked (without alpha) are listed
+below for reuse.
 
 The UI (`web/src`, Svelte) does the editing; the Rust side
 (`web/src-tauri`) parses and renders with the `szeel` crate, natively and in

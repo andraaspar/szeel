@@ -13,6 +13,8 @@
   import Problems from './lib/Problems.svelte'
   import Elements from './lib/Elements.svelte'
   import Gradients from './lib/Gradients.svelte'
+  import ColorPicker from './lib/ColorPicker.svelte'
+  import type { Lch } from './lib/color'
   import * as backend from './lib/backend'
   import { installMenu } from './lib/menu'
   import type { AppMenu } from './lib/menu'
@@ -26,10 +28,12 @@
     layoutChanges,
     moveGradient,
     movePoint,
+    moveStops,
     newPath,
     nodeKey,
     parseKey,
     pathAt,
+    setStopColor,
     stopKey,
     toggleCusp,
   } from './lib/edits'
@@ -37,7 +41,7 @@
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
-  import type { Analysis, GradientInfo, PointInfo } from './lib/types'
+  import type { Analysis, GradientInfo, PointInfo, StopColor } from './lib/types'
 
   // --- Examples and new scenes
 
@@ -74,6 +78,8 @@ loop {
   const LAYOUT_KEY = 'szeel-editor:layout'
   const RECENT_KEY = 'szeel-editor:recent'
   const MAX_RECENT = 10
+  const COLORS_KEY = 'szeel-editor:colors'
+  const MAX_COLORS = 20
 
   /** The text being edited, kept so a crash or a forced close loses nothing. */
   interface Draft {
@@ -122,6 +128,12 @@ loop {
   let toast = $state<string | null>(null)
   let layout = $state.raw<LayoutNode>(parseLayout(stored(LAYOUT_KEY)) ?? defaultLayout())
   let recent = $state<string[]>(stored<string[]>(RECENT_KEY)?.filter((p) => typeof p === 'string') ?? [])
+  /** Colours picked lately, newest first, without alpha. */
+  let recentColors = $state.raw<Lch[]>(
+    (stored<unknown[]>(COLORS_KEY) ?? []).filter(
+      (c): c is Lch => Array.isArray(c) && c.length === 3 && c.every((v) => typeof v === 'number' && Number.isFinite(v)),
+    ),
+  )
 
   const doc = new SceneDoc({
     change: onTextChange,
@@ -138,6 +150,16 @@ loop {
     const i = Math.min(...[...selPaths].filter((i) => i < analysis.paths.length))
     return Number.isFinite(i) ? i : -1
   })
+  /** The selected stops, in file order. */
+  const selectedColors = $derived.by(() => {
+    const gs = analysis.paths[gradientPath]?.gradients ?? []
+    return [...selStops]
+      .map(parseKey)
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .flatMap(([g, st]) => gs[g]?.colors[st] ?? [])
+  })
+  /** The colour the colour picker shows: the first selected stop's. */
+  const pickerColor = $derived(selectedColors.find((c) => c.lcha)?.lcha ?? null)
 
   $effect(() => {
     getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${fileName}${filePath ? ` — ${dirName(filePath)}` : ''} — szeel`)
@@ -289,23 +311,52 @@ loop {
 
   // --- Gradient interactions
 
-  /** The gradients being dragged along `t`, as they were when the drag started. */
-  let draggingGradients: { g: GradientInfo; dec: number }[] | null = null
+  /** A gradient holding selected stops, with the decimals its `t` and its stops' distances are written with. */
+  interface MovingGradient {
+    g: GradientInfo
+    dec: number
+    /** The selected stops, by index, with their decimals. */
+    stops: Map<number, number>
+  }
 
-  /** The gradients holding a selected stop, with the decimals to write their `t` with. */
-  function movingGradients() {
+  /** The gradients and stops being dragged, as they were when the drag started. */
+  let draggingGradients: MovingGradient[] | null = null
+
+  /** The gradients holding a selected stop. */
+  function movingGradients(): MovingGradient[] {
     const path = analysis.paths[gradientPath]
     if (!path) return []
-    const gis = new Set([...selStops].map((k) => parseKey(k)[0]))
-    return [...gis].flatMap((gi) => {
+    const byGradient = new Map<number, number[]>()
+    for (const k of selStops) {
+      const [gi, si] = parseKey(k)
+      byGradient.set(gi, [...(byGradient.get(gi) ?? []), si])
+    }
+    return [...byGradient].flatMap(([gi, sis]) => {
       const g = path.gradients[gi]
-      return g ? [{ g, dec: Math.max(2, decimalsIn(text, g.tr)) }] : []
+      if (!g) return []
+      const stops = new Map<number, number>()
+      for (const si of sis) {
+        const c = g.colors[si]
+        if (c?.d !== null && c?.args[0]) stops.set(si, decimalsIn(text, c.args[0]))
+      }
+      return [{ g, dec: Math.max(2, decimalsIn(text, g.tr)), stops }]
     })
   }
 
-  function gradientChanges(gs: { g: GradientInfo; dec: number }[], dt: number): Change[] {
+  /** Changes moving gradients `dt` along `t` and their selected stops `dd` further out, rounded to `decimals`. */
+  function gradientChanges(gs: MovingGradient[], dt: number, dd: number, decimals: number): Change[] {
     const path = analysis.paths[gradientPath]
-    return gs.map(({ g, dec }) => moveGradient(path, g, g.t + dt, dec))
+    const k = 10 ** decimals
+    const rd = Math.round(dd * k) / k
+    return gs.flatMap(({ g, dec, stops }) => {
+      const changes: Change[] = []
+      if (dt) changes.push(moveGradient(path, g, g.t + dt, dec))
+      if (rd && stops.size) {
+        const moves = new Map([...stops.keys()].map((si) => [si, g.colors[si].d! + rd]))
+        changes.push(...moveStops(g, moves, (si) => Math.max(decimals, stops.get(si) ?? 0)))
+      }
+      return changes
+    })
   }
 
   function onGradientMoveStart() {
@@ -316,8 +367,8 @@ loop {
     doc.beginTransient()
   }
 
-  function onGradientMove(dt: number) {
-    if (draggingGradients) doc.transient(gradientChanges(draggingGradients, dt))
+  function onGradientMove(dt: number, dd: number, decimals: number) {
+    if (draggingGradients) doc.transient(gradientChanges(draggingGradients, dt, dd, decimals))
   }
 
   function onGradientMoveEnd() {
@@ -326,10 +377,56 @@ loop {
     onMoveEnd()
   }
 
-  function onGradientNudge(dt: number) {
+  function onGradientNudge(dt: number, dd: number) {
     if (!current()) return
-    const gs = movingGradients()
-    if (gs.length) doc.apply(gradientChanges(gs, dt))
+    const changes = gradientChanges(movingGradients(), dt, dd, 0)
+    if (changes.length) doc.apply(changes)
+  }
+
+  // --- Stop colours
+
+  /** The stops whose colour is being dragged, as they were when the drag started. */
+  let coloring: StopColor[] | null = null
+  /** The colour last set by the drag, to remember when it ends. */
+  let coloredLch: Lch | null = null
+
+  function colorChanges(stops: StopColor[], lch: Lch | null, a: number | null): Change[] {
+    return stops.flatMap((c) => setStopColor(c, lch, a))
+  }
+
+  function rememberColor(lch: Lch) {
+    const key = (c: Lch) => `${c[0].toFixed(3)} ${c[1].toFixed(3)} ${c[2].toFixed(1)}`
+    const k = key(lch)
+    recentColors = [lch, ...recentColors.filter((c) => key(c) !== k)].slice(0, MAX_COLORS)
+    store(COLORS_KEY, recentColors)
+  }
+
+  function onColorStart() {
+    if (!current() || !selectedColors.length) return
+    coloring = selectedColors
+    coloredLch = null
+    dragging = [] // As for a drag of nodes: preview-scale renders, and the cursor leaves the selection alone.
+    doc.beginTransient()
+  }
+
+  function onColorChange(lch: Lch | null, a: number | null) {
+    if (!coloring) return
+    if (lch) coloredLch = lch
+    doc.transient(colorChanges(coloring, lch, a))
+  }
+
+  function onColorEnd() {
+    if (!coloring) return
+    coloring = null
+    onMoveEnd()
+    if (coloredLch) rememberColor(coloredLch)
+  }
+
+  function onColorSet(lch: Lch | null, a: number | null) {
+    if (!current()) return
+    const changes = colorChanges(selectedColors, lch, a)
+    if (changes.length) doc.apply(changes)
+    if (lch) rememberColor(lch)
   }
 
   function onEscape() {
@@ -809,6 +906,26 @@ loop {
         onnudge={onNudge}
         onpivot={(p) => (pivotAt = p)}
         onescape={onEscape}
+      />
+    {:else if a.view === 'gradients'}
+      <Gradients
+        path={analysis.paths[gradientPath] ?? null}
+        selected={selStops}
+        onselect={selectStops}
+        onmovestart={onGradientMoveStart}
+        onmove={onGradientMove}
+        onmoveend={onGradientMoveEnd}
+        onnudge={onGradientNudge}
+      />
+    {:else if a.view === 'color'}
+      <ColorPicker
+        color={pickerColor}
+        count={selectedColors.length}
+        recent={recentColors}
+        onstart={onColorStart}
+        onchange={onColorChange}
+        onend={onColorEnd}
+        onset={onColorSet}
       />
     {:else if a.view === 'elements'}
       <Elements bind:this={elementLists[a.id]} elements={analysis.elements} selected={selPaths} onselect={selectPaths} />

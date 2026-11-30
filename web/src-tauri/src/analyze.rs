@@ -115,8 +115,12 @@ struct GradientInfo {
 struct StopColor {
     /// Source range of the whole `stop` node.
     node: [usize; 2],
+    /// The distance; `None` if the stop doesn't give it as a number.
+    d: Option<f64>,
     /// `[L, C, H, alpha]`; `None` if the stop doesn't give them as numbers.
     lcha: Option<[f64; 4]>,
+    /// Source ranges of the values (distance, L, C, H and alpha, as far as given).
+    args: Vec<[usize; 2]>,
 }
 
 /// An element of the scene as it stands in the file, for the element list.
@@ -308,7 +312,9 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
                     };
                     StopColor {
                         node: off.range(s.span()),
+                        d: get(0),
                         lcha,
+                        args: s.entries().iter().filter(|e| e.name().is_none()).map(|e| off.range(e.span())).collect(),
                     }
                 })
                 .collect();
@@ -448,6 +454,9 @@ mod tests {
         let r = |v: &serde_json::Value| &src[v[0].as_u64().unwrap() as usize..v[1].as_u64().unwrap() as usize];
         assert_eq!(r(&g["tr"]), "1.5");
         assert!(r(&g["colors"][1]["node"]).starts_with("stop 4"));
+        assert_eq!(g["colors"][1]["d"], 4.0);
+        let args: Vec<&str> = g["colors"][1]["args"].as_array().unwrap().iter().map(r).collect();
+        assert_eq!(args, ["4", "0", "0", "0", "0"]);
     }
 
     #[test]

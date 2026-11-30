@@ -54,8 +54,12 @@ export interface GradientInfo {
 export interface StopColor {
   /** The whole `stop` node. */
   node: Range
+  /** The distance; null if the stop doesn't give it as a number. */
+  d: number | null
   /** OKLCH colour and alpha; null if the stop doesn't give them as numbers. */
   lcha: [number, number, number, number] | null
+  /** The values (distance, L, C, H and alpha, as far as given). */
+  args: Range[]
 }
 
 export type ElementKind = 'path' | 'loop' | 'group' | 'defs' | 'mask' | 'unmask' | 'use'

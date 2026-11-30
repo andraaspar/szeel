@@ -1,4 +1,4 @@
-import type { GradientInfo, PathInfo, PointInfo } from './types'
+import type { GradientInfo, PathInfo, PointInfo, StopColor } from './types'
 
 /** One text replacement, in the coordinates of the text it applies to. */
 export interface Change {
@@ -175,4 +175,60 @@ export function parseKey(key: string): [number, number] {
 export function decimalsIn(text: string, [from, to]: [number, number]): number {
   const m = /\.(\d+)/.exec(text.slice(from, to))
   return m ? m[1].length : 0
+}
+
+/**
+ * Sets the distances of some stops of a gradient: `moves` maps a stop index
+ * to the distance wanted. Each is kept at 0 or more, and between the stops on
+ * either side (as they end up), so distances never decrease.
+ */
+export function moveStops(g: GradientInfo, moves: Map<number, number>, decimals: (si: number) => number): Change[] {
+  const d = g.colors.map((c, si) => moves.get(si) ?? c.d)
+  const moved = (si: number) => moves.has(si) && d[si] !== null && g.colors[si].args[0]
+  const near = (si: number, step: number) => {
+    for (let j = si + step; j >= 0 && j < d.length; j += step) if (d[j] !== null) return d[j]!
+    return null
+  }
+  // Up the list, no stop below the one before it; then down, none above the one after.
+  for (let si = 0; si < d.length; si++) {
+    if (moved(si)) d[si] = Math.max(0, d[si]!, near(si, -1) ?? 0)
+  }
+  for (let si = d.length - 1; si >= 0; si--) {
+    const next = moved(si) ? near(si, 1) : null
+    if (next !== null) d[si] = Math.min(d[si]!, next)
+  }
+  const changes: Change[] = []
+  for (let si = 0; si < d.length; si++) {
+    if (!moved(si)) continue
+    const r = g.colors[si].args[0]
+    changes.push({ from: r[0], to: r[1], insert: fmt(d[si]!, decimals(si)) })
+  }
+  return changes
+}
+
+/** Decimals colour values are written with: L, C, H, alpha. */
+const COLOR_DECIMALS = [3, 3, 1, 2]
+
+/**
+ * Sets a stop's OKLCH colour (`lch`) and/or alpha (`a`), leaving out what is
+ * not given. Adds an alpha value if the stop has none and `a` isn't 1.
+ * Nothing changes for a stop that doesn't give its colour as numbers.
+ */
+export function setStopColor(c: StopColor, lch: [number, number, number] | null, a: number | null): Change[] {
+  if (!c.lcha || c.args.length < 4) return []
+  const changes: Change[] = []
+  if (lch) {
+    lch.forEach((v, i) => {
+      const r = c.args[i + 1]
+      changes.push({ from: r[0], to: r[1], insert: fmt(v, COLOR_DECIMALS[i]) })
+    })
+  }
+  if (a !== null) {
+    const v = fmt(Math.min(1, Math.max(0, a)), COLOR_DECIMALS[3])
+    const r = c.args[4]
+    if (r) changes.push({ from: r[0], to: r[1], insert: v })
+    else if (v !== '1' && changes.length) changes[changes.length - 1].insert += ` ${v}`
+    else if (v !== '1') changes.push({ from: c.args[3][1], to: c.args[3][1], insert: ` ${v}` })
+  }
+  return changes
 }
