@@ -97,12 +97,26 @@ struct PathInfo {
 #[derive(Serialize)]
 struct GradientInfo {
     t: f64,
+    /// Source range of the whole `gradient` node, and of its `t` value.
+    node: [usize; 2],
+    tr: [usize; 2],
     /// The point of the path the gradient runs out from, and the unit
     /// direction it runs in; `None` if the path has no curve or no side at `t`.
     origin: Option<[f32; 2]>,
     dir: Option<[f32; 2]>,
     /// Stop distances, in file order.
     stops: Vec<f64>,
+    /// Every `stop` node, in file order, so indices match `target=n`.
+    colors: Vec<StopColor>,
+}
+
+/// A `stop` of a gradient, for showing and editing its colour.
+#[derive(Serialize)]
+struct StopColor {
+    /// Source range of the whole `stop` node.
+    node: [usize; 2],
+    /// `[L, C, H, alpha]`; `None` if the stop doesn't give them as numbers.
+    lcha: Option<[f64; 4]>,
 }
 
 /// An element of the scene as it stands in the file, for the element list.
@@ -268,18 +282,41 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
         .iter()
         .filter(|g| g.name().value() == "gradient")
         .filter_map(|g| {
-            let t = g.entries().iter().find(|e| e.name().is_none()).and_then(|e| number(e.value()))?;
+            let te = g.entries().iter().find(|e| e.name().is_none())?;
+            let t = number(te.value())?;
             let ray = poly.as_ref().and_then(|p| p.ray(t as f32));
-            let stops = g
+            let stop_nodes: Vec<&KdlNode> = g
                 .children()
                 .map(|d| d.nodes())
                 .unwrap_or_default()
                 .iter()
                 .filter(|s| s.name().value() == "stop")
-                .filter_map(|s| s.entries().iter().find(|e| e.name().is_none()).and_then(|e| number(e.value())))
+                .collect();
+            let args = |s: &KdlNode| -> Vec<Option<f64>> {
+                s.entries().iter().filter(|e| e.name().is_none()).map(|e| number(e.value())).collect()
+            };
+            let stops = stop_nodes.iter().filter_map(|s| args(s).first().copied().flatten()).collect();
+            let colors = stop_nodes
+                .iter()
+                .map(|s| {
+                    let a = args(s);
+                    let get = |i: usize| a.get(i).copied().flatten();
+                    let alpha = if a.len() > 4 { get(4) } else { Some(1.0) };
+                    let lcha = match (get(1), get(2), get(3), alpha) {
+                        (Some(l), Some(c), Some(h), Some(al)) => Some([l, c, h, al]),
+                        _ => None,
+                    };
+                    StopColor {
+                        node: off.range(s.span()),
+                        lcha,
+                    }
+                })
                 .collect();
             Some(GradientInfo {
                 t,
+                node: off.range(g.span()),
+                tr: off.range(te.span()),
+                colors,
                 origin: ray.map(|r| r.0),
                 dir: ray.map(|r| r.1),
                 stops,
@@ -406,6 +443,11 @@ mod tests {
         assert_eq!(g["stops"], serde_json::json!([0.0, 4.0]));
         assert_eq!(g["origin"], serde_json::json!([5.0, 0.0]));
         assert_eq!(g["dir"], serde_json::json!([0.0, -1.0]));
+        assert_eq!(g["colors"][1]["lcha"], serde_json::json!([0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(g["colors"][0]["lcha"][3], 1.0);
+        let r = |v: &serde_json::Value| &src[v[0].as_u64().unwrap() as usize..v[1].as_u64().unwrap() as usize];
+        assert_eq!(r(&g["tr"]), "1.5");
+        assert!(r(&g["colors"][1]["node"]).starts_with("stop 4"));
     }
 
     #[test]

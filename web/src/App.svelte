@@ -12,6 +12,7 @@
   import type { PreviewMemory } from './lib/Preview.svelte'
   import Problems from './lib/Problems.svelte'
   import Elements from './lib/Elements.svelte'
+  import Gradients from './lib/Gradients.svelte'
   import * as backend from './lib/backend'
   import { installMenu } from './lib/menu'
   import type { AppMenu } from './lib/menu'
@@ -23,18 +24,20 @@
     deletePoint,
     insertPoint,
     layoutChanges,
+    moveGradient,
     movePoint,
     newPath,
     nodeKey,
     parseKey,
     pathAt,
+    stopKey,
     toggleCusp,
   } from './lib/edits'
   import type { Change } from './lib/edits'
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
-  import type { Analysis, PointInfo } from './lib/types'
+  import type { Analysis, GradientInfo, PointInfo } from './lib/types'
 
   // --- Examples and new scenes
 
@@ -110,6 +113,8 @@ loop {
   let selPaths = $state.raw(new Set<number>())
   /** Selected nodes of the selected paths, as `nodeKey`s. */
   let selNodes = $state.raw(new Set<string>())
+  /** Selected stops of the gradient path, as `stopKey`s. */
+  let selStops = $state.raw(new Set<string>())
   /** Where the user put the transformation centre; null for the image centre. */
   let pivotAt = $state<{ x: number; y: number } | null>(null)
   let showOverlay = $state(true)
@@ -128,6 +133,11 @@ loop {
   const fileName = $derived(filePath ? baseName(filePath) : untitledName)
   const dirty = $derived(savedText !== text)
   const pivot = $derived(pivotAt ?? { x: analysis.width / 2, y: analysis.height / 2 })
+  /** The path the gradient panel shows: the first selected one. */
+  const gradientPath = $derived.by(() => {
+    const i = Math.min(...[...selPaths].filter((i) => i < analysis.paths.length))
+    return Number.isFinite(i) ? i : -1
+  })
 
   $effect(() => {
     getCurrentWindow().setTitle(`${dirty ? '• ' : ''}${fileName}${filePath ? ` — ${dirName(filePath)}` : ''} — szeel`)
@@ -221,6 +231,12 @@ loop {
       return selPaths.has(i) && j < analysis.paths[i].points.length
     })
     if (nodes.length !== selNodes.size) selNodes = new Set(nodes)
+    const gs = analysis.paths[gradientPath]?.gradients ?? []
+    const stops = [...selStops].filter((k) => {
+      const [g, st] = parseKey(k)
+      return st < (gs[g]?.colors.length ?? 0)
+    })
+    if (stops.length !== selStops.size) selStops = new Set(stops)
   }
 
   /** The user put the cursor somewhere in the code: select the path (and node) it is in. */
@@ -231,6 +247,11 @@ loop {
     const j = analysis.paths[pi].points.findIndex((p) => pos >= p.node[0] && pos <= p.node[1])
     selPaths = new Set([pi])
     selNodes = new Set(j >= 0 ? [nodeKey(pi, j)] : [])
+    const stops: string[] = []
+    analysis.paths[pi].gradients.forEach((g, gi) =>
+      g.colors.forEach((c, si) => pos >= c.node[0] && pos <= c.node[1] && stops.push(stopKey(gi, si))),
+    )
+    selStops = new Set(stops)
     revealElement(pi)
   }
 
@@ -242,7 +263,9 @@ loop {
   // --- Selection
 
   function selectPaths(paths: Set<number>) {
+    const before = gradientPath
     selPaths = paths
+    if (gradientPath !== before) selStops = new Set()
     selNodes = new Set([...selNodes].filter((k) => paths.has(parseKey(k)[0])))
     if (!current() || paths.size !== 1) return
     const p = analysis.paths[[...paths][0]]
@@ -254,6 +277,59 @@ loop {
     if (!current() || nodes.size !== 1) return
     const p = point([...nodes][0])
     if (p) doc.select(p.nr[0], p.nr[1])
+  }
+
+  function selectStops(stops: Set<string>) {
+    selStops = stops
+    if (!current() || stops.size !== 1) return
+    const [g, st] = parseKey([...stops][0])
+    const c = analysis.paths[gradientPath]?.gradients[g]?.colors[st]
+    if (c) doc.select(c.node[0], c.node[1])
+  }
+
+  // --- Gradient interactions
+
+  /** The gradients being dragged along `t`, as they were when the drag started. */
+  let draggingGradients: { g: GradientInfo; dec: number }[] | null = null
+
+  /** The gradients holding a selected stop, with the decimals to write their `t` with. */
+  function movingGradients() {
+    const path = analysis.paths[gradientPath]
+    if (!path) return []
+    const gis = new Set([...selStops].map((k) => parseKey(k)[0]))
+    return [...gis].flatMap((gi) => {
+      const g = path.gradients[gi]
+      return g ? [{ g, dec: Math.max(2, decimalsIn(text, g.tr)) }] : []
+    })
+  }
+
+  function gradientChanges(gs: { g: GradientInfo; dec: number }[], dt: number): Change[] {
+    const path = analysis.paths[gradientPath]
+    return gs.map(({ g, dec }) => moveGradient(path, g, g.t + dt, dec))
+  }
+
+  function onGradientMoveStart() {
+    if (!current()) return
+    draggingGradients = movingGradients()
+    if (!draggingGradients.length) return (draggingGradients = null)
+    dragging = [] // Renders at preview scale meanwhile, and keeps the cursor from changing the selection.
+    doc.beginTransient()
+  }
+
+  function onGradientMove(dt: number) {
+    if (draggingGradients) doc.transient(gradientChanges(draggingGradients, dt))
+  }
+
+  function onGradientMoveEnd() {
+    if (!draggingGradients) return
+    draggingGradients = null
+    onMoveEnd()
+  }
+
+  function onGradientNudge(dt: number) {
+    if (!current()) return
+    const gs = movingGradients()
+    if (gs.length) doc.apply(gradientChanges(gs, dt))
   }
 
   function onEscape() {

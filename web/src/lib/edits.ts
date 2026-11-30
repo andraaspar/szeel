@@ -1,4 +1,4 @@
-import type { PathInfo, PointInfo } from './types'
+import type { GradientInfo, PathInfo, PointInfo } from './types'
 
 /** One text replacement, in the coordinates of the text it applies to. */
 export interface Change {
@@ -143,6 +143,22 @@ export function layoutChanges(from: string, to: string): Change[] | null {
     i = i2 + 1
     j = j2 + 1
   }
+}
+
+/** Names stop `s` of gradient `g` of a path, for sets of selected stops. */
+export function stopKey(g: number, s: number): string {
+  return `${g}:${s}`
+}
+
+/**
+ * Moves gradient `g` of `path` to `t`, kept where the path has gradients
+ * (on a `loop`, on the side it is on) and written with `decimals` decimals.
+ */
+export function moveGradient(path: PathInfo, g: GradientInfo, t: number, decimals: number): Change {
+  const ulp = 10 ** -decimals
+  let [lo, hi] = [0, 4 - ulp]
+  if (path.closed) [lo, hi] = g.t < 2.5 ? [1, 2 - ulp] : [3, 4 - ulp]
+  return { from: g.tr[0], to: g.tr[1], insert: fmt(Math.min(hi, Math.max(lo, t)), decimals) }
 }
 
 /** Names node `j` of path `path`, for sets of selected nodes. */

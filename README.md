@@ -160,7 +160,7 @@ text. Edit → Format Document (Ctrl+Shift+F) lays the text out one node per
 line with four-space indents, keeping comments and blank lines between nodes.
 
 The window is divided into areas, as in Blender. The dropdown at the top
-left of each area picks what it shows (Preview, Code or Problems) and splits
+left of each area picks what it shows (Preview, Code, Problems, Elements or Gradients) and splits
 it in two, merges it with a neighbour of the same width or height, or closes
 it. Drag the gaps between areas to resize them. Any view can be open in
 several areas at once: each preview pans and zooms on its own, and every code

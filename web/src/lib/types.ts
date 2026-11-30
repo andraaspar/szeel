@@ -39,11 +39,23 @@ export interface PathInfo {
 /** Where a gradient sits on its path. */
 export interface GradientInfo {
   t: number
+  /** The whole `gradient` node, and its `t` value. */
+  node: Range
+  tr: Range
   /** The point it runs out from and its unit direction; null where the path has no side at `t`. */
   origin: [number, number] | null
   dir: [number, number] | null
   /** Stop distances, in file order. */
   stops: number[]
+  /** Every `stop` node, in file order, so indices match `target=n`. */
+  colors: StopColor[]
+}
+
+export interface StopColor {
+  /** The whole `stop` node. */
+  node: Range
+  /** OKLCH colour and alpha; null if the stop doesn't give them as numbers. */
+  lcha: [number, number, number, number] | null
 }
 
 export type ElementKind = 'path' | 'loop' | 'group' | 'defs' | 'mask' | 'unmask' | 'use'
