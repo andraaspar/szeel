@@ -1,4 +1,4 @@
-import { fmt } from './format'
+import { fmt, LCHA_DECIMALS } from './format'
 import type { EaseSite, GradientInfo, PathInfo, PointInfo, StopColor } from './types'
 
 /** One text replacement, in the coordinates of the text it applies to. */
@@ -213,9 +213,6 @@ export function moveStops(g: GradientInfo, moves: Map<number, number>, decimals:
   return changes
 }
 
-/** Decimals colour values are written with: L, C, H, alpha. */
-const COLOR_DECIMALS = [3, 3, 1, 2]
-
 /**
  * Sets a stop's OKLCH colour (`lch`) and/or alpha (`a`), leaving out what is
  * not given. Adds an alpha value if the stop has none and `a` isn't 1.
@@ -227,11 +224,11 @@ export function setStopColor(c: StopColor, lch: [number, number, number] | null,
   if (lch) {
     lch.forEach((v, i) => {
       const r = c.args[i + 1]
-      changes.push({ from: r[0], to: r[1], insert: fmt(v, COLOR_DECIMALS[i]) })
+      changes.push({ from: r[0], to: r[1], insert: fmt(v, LCHA_DECIMALS[i]) })
     })
   }
   if (a !== null) {
-    const v = fmt(Math.min(1, Math.max(0, a)), COLOR_DECIMALS[3])
+    const v = fmt(Math.min(1, Math.max(0, a)), LCHA_DECIMALS[3])
     const r = c.args[4]
     if (r) changes.push({ from: r[0], to: r[1], insert: v })
     else if (v !== '1' && changes.length) changes[changes.length - 1].insert += ` ${v}`

@@ -38,7 +38,7 @@
     toggleCusp,
   } from './lib/edits'
   import type { Change } from './lib/edits'
-  import { fmt } from './lib/format'
+  import { fmt, LCHA_DECIMALS } from './lib/format'
   import { gradientEaseKey, nodeKey, parseEaseKey, parseNodeKey, parseStopKey, stopEaseKey, stopKey } from './lib/keys'
   import type { EaseKey, NodeKey, StopKey } from './lib/keys'
   import { SceneDoc } from './lib/doc'
@@ -454,7 +454,7 @@ loop {
   }
 
   function rememberColor(lch: Lch) {
-    const key = (c: Lch) => `${c[0].toFixed(3)} ${c[1].toFixed(3)} ${c[2].toFixed(1)}`
+    const key = (c: Lch) => c.map((v, i) => fmt(v, LCHA_DECIMALS[i])).join(' ')
     const k = key(lch)
     recentColors = [lch, ...recentColors.filter((c) => key(c) !== k)].slice(0, MAX_COLORS)
     store(COLORS_KEY, recentColors)

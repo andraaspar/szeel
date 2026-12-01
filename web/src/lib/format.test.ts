@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmt, fmtPrecision } from './format'
+import { fmt, fmtPrecision, roundTo } from './format'
 
 describe('fmt', () => {
   it('drops trailing zeros', () => {
@@ -27,5 +27,14 @@ describe('fmtPrecision', () => {
     expect(fmtPrecision(1234.5678, 6)).toBe('1234.57')
     expect(fmtPrecision(0.000123456789, 6)).toBe('0.000123457')
     expect(fmtPrecision(250, 6)).toBe('250')
+  })
+})
+
+describe('roundTo', () => {
+  it('rounds to `decimals` decimals, as a number', () => {
+    expect(roundTo(0.12345, 3)).toBe(0.123)
+    expect(roundTo(123.45, 1)).toBe(123.5)
+    expect(roundTo(0.675, 2)).toBe(0.68)
+    expect(roundTo(7.6, 0)).toBe(8)
   })
 })

@@ -14,3 +14,9 @@ export function fmt(v: number, decimals = 0): string {
 export function fmtPrecision(v: number, digits: number): string {
   return String(Number(v.toPrecision(digits)))
 }
+
+/** Decimals a colour is written with: L, C, H, alpha. */
+export const LCHA_DECIMALS = [3, 3, 1, 2] as const
+
+/** Rounds to `decimals` decimals, as a number. */
+export const roundTo = (v: number, decimals: number) => Math.round(v * 10 ** decimals) / 10 ** decimals

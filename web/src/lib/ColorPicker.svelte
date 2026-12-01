@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { css, cusp, cuspColors, rgb8 } from './color'
   import type { Lch, Lcha } from './color'
-  import { fmt } from './format'
+  import { fmt, LCHA_DECIMALS, roundTo } from './format'
 
   interface Props {
     /** The colour of the first selected stop, as OKLCH and alpha; null if no stop with a colour is selected. */
@@ -208,7 +208,7 @@
     const [l, c, h, a] = live
     if (gesture.kind === 'alpha') {
       const r = ramp!.getBoundingClientRect()
-      const na = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100) / 100
+      const na = roundTo(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), LCHA_DECIMALS[3])
       if (na === a) return
       live = [l, c, h, na]
       onchange(null, na)
@@ -218,7 +218,7 @@
     const x = e.clientX - r.left - size / 2
     const y = e.clientY - r.top - size / 2
     if (gesture.kind === 'hue') {
-      const nh = Math.round((((-Math.atan2(y, x) * 180) / Math.PI + 360) % 360) * 10) / 10
+      const nh = roundTo(((-Math.atan2(y, x) * 180) / Math.PI + 360) % 360, LCHA_DECIMALS[2])
       live = [l, c, nh, a]
       onchange([l, c, nh], null)
     } else {
@@ -226,8 +226,7 @@
       const [wp, ww] = weights(cx, cy, h, tri)
       const p = Math.max(0, Math.min(1, wp))
       const w = Math.max(0, Math.min(1 - p, ww))
-      const round = (v: number) => Math.round(v * 1000) / 1000
-      const [nl, nc] = [round(p * tip.l + w), round(p * tip.c)]
+      const [nl, nc] = [roundTo(p * tip.l + w, LCHA_DECIMALS[0]), roundTo(p * tip.c, LCHA_DECIMALS[1])]
       live = [nl, nc, h, a]
       onchange([nl, nc, h], null)
     }
@@ -263,10 +262,10 @@
   }
 
   const FIELDS = [
-    { label: 'L', step: 0.01, digits: 3 },
-    { label: 'C', step: 0.005, digits: 3 },
-    { label: 'H', step: 1, digits: 1 },
-    { label: 'α', step: 0.01, digits: 2 },
+    { label: 'L', step: 0.01, digits: LCHA_DECIMALS[0] },
+    { label: 'C', step: 0.005, digits: LCHA_DECIMALS[1] },
+    { label: 'H', step: 1, digits: LCHA_DECIMALS[2] },
+    { label: 'α', step: 0.01, digits: LCHA_DECIMALS[3] },
   ]
 
   onMount(() => () => clearTimeout(liveTimer))
@@ -341,8 +340,8 @@
           class="swatch"
           style:background={css(...lch)}
           disabled={!shown}
-          title="L {fmt(lch[0], 3)} · C {fmt(lch[1], 3)} · H {fmt(lch[2], 1)}"
-          aria-label="Use L {fmt(lch[0], 3)}, C {fmt(lch[1], 3)}, H {fmt(lch[2], 1)}"
+          title="L {fmt(lch[0], LCHA_DECIMALS[0])} · C {fmt(lch[1], LCHA_DECIMALS[1])} · H {fmt(lch[2], LCHA_DECIMALS[2])}"
+          aria-label="Use L {fmt(lch[0], LCHA_DECIMALS[0])}, C {fmt(lch[1], LCHA_DECIMALS[1])}, H {fmt(lch[2], LCHA_DECIMALS[2])}"
           onclick={() => pickRecent(lch)}
         ></button>
       {/each}
