@@ -3,6 +3,7 @@
   import { css, cusp, cuspColors, rgb8 } from './color'
   import type { Lch, Lcha } from './color'
   import { fmt, LCHA_DECIMALS, roundTo } from './format'
+  import { Held } from './held.svelte'
 
   interface Props {
     /** The colour of the first selected stop, as OKLCH and alpha; null if no stop with a colour is selected. */
@@ -26,15 +27,17 @@
   let ramp = $state<HTMLDivElement>()
 
   /** The colour as last set here, shown until the scene catches up with it. */
-  let live = $state<Lcha | null>(null)
-  let liveTimer: ReturnType<typeof setTimeout> | undefined
-  const shown = $derived(live ?? color)
+  const live = new Held<Lcha>()
+  const shown = $derived(live.value ?? color)
 
-  // Drop the live colour once the scene shows the same.
+  /** Whether the scene's colour is the one set here, as written with LCHA_DECIMALS (hue doesn't matter without chroma). */
+  function sameColor(set: Lcha, scene: Lcha) {
+    const near = (i: number, tol: number) => Math.abs(set[i] - scene[i]) <= tol
+    return near(0, 6e-4) && near(1, 6e-4) && (near(2, 0.06) || scene[1] < 1e-4) && near(3, 6e-3)
+  }
+
   $effect(() => {
-    if (!live || !color || gesture) return
-    const near = (i: number, tol: number) => Math.abs(live![i] - color![i]) <= tol
-    if (near(0, 6e-4) && near(1, 6e-4) && (near(2, 0.06) || color[1] < 1e-4) && near(3, 6e-3)) live = null
+    if (!gesture) live.settle(color, sameColor)
   })
 
   /** Space below the wheel: alpha ramp, value inputs, recent colours. */
@@ -178,17 +181,12 @@
 
   let gesture: { pointer: number; kind: 'hue' | 'tri' | 'alpha' } | null = null
 
-  function setLive(next: Lcha) {
-    clearTimeout(liveTimer)
-    live = next
-  }
-
   function begin(e: PointerEvent, kind: 'hue' | 'tri' | 'alpha') {
     if (!shown) return
     e.preventDefault()
     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
     gesture = { pointer: e.pointerId, kind }
-    setLive([...shown])
+    live.hold([...shown])
     onstart()
     track(e)
   }
@@ -204,13 +202,13 @@
   }
 
   function track(e: PointerEvent) {
-    if (!gesture || e.pointerId !== gesture.pointer || !live) return
-    const [l, c, h, a] = live
+    if (!gesture || e.pointerId !== gesture.pointer || !live.value) return
+    const [l, c, h, a] = live.value
     if (gesture.kind === 'alpha') {
       const r = ramp!.getBoundingClientRect()
       const na = roundTo(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), LCHA_DECIMALS[3])
       if (na === a) return
-      live = [l, c, h, na]
+      live.hold([l, c, h, na])
       onchange(null, na)
       return
     }
@@ -219,7 +217,7 @@
     const y = e.clientY - r.top - size / 2
     if (gesture.kind === 'hue') {
       const nh = roundTo(((-Math.atan2(y, x) * 180) / Math.PI + 360) % 360, LCHA_DECIMALS[2])
-      live = [l, c, nh, a]
+      live.hold([l, c, nh, a])
       onchange([l, c, nh], null)
     } else {
       const [cx, cy] = clampToTriangle(x, y, h, tri)
@@ -227,7 +225,7 @@
       const p = Math.max(0, Math.min(1, wp))
       const w = Math.max(0, Math.min(1 - p, ww))
       const [nl, nc] = [roundTo(p * tip.l + w, LCHA_DECIMALS[0]), roundTo(p * tip.c, LCHA_DECIMALS[1])]
-      live = [nl, nc, h, a]
+      live.hold([nl, nc, h, a])
       onchange([nl, nc, h], null)
     }
   }
@@ -236,8 +234,7 @@
     if (!gesture || e.pointerId !== gesture.pointer) return
     gesture = null
     onend()
-    // Should the scene never show this colour (e.g. the edit was refused), stop holding it.
-    liveTimer = setTimeout(() => (live = null), 1500)
+    live.release()
   }
 
   // --- Typed values and recent colours
@@ -248,16 +245,16 @@
     if (raw.trim() === '' || !Number.isFinite(v)) return
     const next: Lcha = [...shown]
     next[i] = i === 2 ? ((v % 360) + 360) % 360 : Math.max(0, i === 1 ? v : Math.min(1, v))
-    setLive(next)
-    liveTimer = setTimeout(() => (live = null), 1500)
+    live.hold(next)
+    live.release()
     if (i === 3) onset(null, next[3])
     else onset([next[0], next[1], next[2]], null)
   }
 
   function pickRecent(lch: Lch) {
     if (!shown) return
-    setLive([...lch, shown[3]])
-    liveTimer = setTimeout(() => (live = null), 1500)
+    live.hold([...lch, shown[3]])
+    live.release()
     onset(lch, null)
   }
 
@@ -268,7 +265,7 @@
     { label: 'α', step: 0.01, digits: LCHA_DECIMALS[3] },
   ]
 
-  onMount(() => () => clearTimeout(liveTimer))
+  onMount(() => () => live.dispose())
 </script>
 
 <div class="picker" bind:clientWidth={width} bind:clientHeight={height}>

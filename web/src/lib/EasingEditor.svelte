@@ -5,7 +5,7 @@
   import { css, lerpOklch } from './color'
   import type { Lcha } from './color'
   import { fmt } from './format'
-
+  import { Held } from './held.svelte'
 
   interface Props {
     /** The first selected easing's `ease` value; null for none (linear). */
@@ -32,32 +32,20 @@
   let height = $state(0)
 
   /** The value as last set here, shown until the scene catches up with it. */
-  let live = $state<string | null>(null)
-  let liveTimer: ReturnType<typeof setTimeout> | undefined
-  const shownValue = $derived(live ?? value)
-  const parsed = $derived(notString && live === null ? 'it must be a string' : shownValue === null ? LINEAR : parseEasing(shownValue))
+  const live = new Held<string>()
+  const shownValue = $derived(live.value ?? value)
+  const parsed = $derived(notString && live.value === null ? 'it must be a string' : shownValue === null ? LINEAR : parseEasing(shownValue))
   const easing = $derived<Easing | null>(typeof parsed === 'string' ? null : parsed)
   const error = $derived(typeof parsed === 'string' ? parsed : null)
 
   $effect(() => {
-    if (live !== null && !gesture && (value ?? 'no') === live) live = null
+    if (!gesture) live.settle(value ?? 'no', (a, b) => a === b)
   })
-
-  function hold(v: string) {
-    clearTimeout(liveTimer)
-    live = v
-  }
-
-  function release() {
-    clearTimeout(liveTimer)
-    // Should the scene never show this value (e.g. the edit was refused), stop holding it.
-    liveTimer = setTimeout(() => (live = null), 1500)
-  }
 
   function set(e: Easing) {
     const v = formatEasing(e)
-    hold(v)
-    release()
+    live.hold(v)
+    live.release()
     onset(v)
   }
 
@@ -150,8 +138,8 @@
     if (gesture.which === 1) [p.x1, p.y1] = [vx, vy]
     else [p.x2, p.y2] = [vx, vy]
     const v = formatEasing({ kind: 'bezier', ...p })
-    if (v === live) return
-    hold(v)
+    if (v === live.value) return
+    live.hold(v)
     onchange(v)
   }
 
@@ -159,7 +147,7 @@
     if (!gesture || e.pointerId !== gesture.pointer) return
     gesture = null
     frozen = null
-    release()
+    live.release()
     onend()
   }
 
@@ -176,7 +164,6 @@
   }
 
   const glyph = (e: Easing) => easingPath(e, 2, 2, 14, 14, 20)
-
 
   function setBezier(i: number, raw: string) {
     const v = Number(raw)
@@ -215,7 +202,7 @@
     set(e)
   }
 
-  onMount(() => () => clearTimeout(liveTimer))
+  onMount(() => () => live.dispose())
 </script>
 
 <div class="easing" class:wide bind:clientWidth={width} bind:clientHeight={height}>
@@ -306,7 +293,7 @@
         <input
           type="text"
           spellcheck="false"
-          value={typed ?? (notString && live === null ? '' : (shownValue ?? 'no'))}
+          value={typed ?? (notString && live.value === null ? '' : (shownValue ?? 'no'))}
           placeholder={notString ? 'not a string' : 'no'}
           oninput={(e) => ((typed = e.currentTarget.value), (typedError = null))}
           onchange={(e) => setTyped(e.currentTarget.value)}
