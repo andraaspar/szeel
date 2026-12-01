@@ -25,6 +25,11 @@ export const KEYWORDS: readonly { value: string; label: string; easing: Easing }
   { value: 'step-end', label: 'Step end', easing: { kind: 'steps', n: 1, pos: 'end' } },
 ]
 
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
+
+/** The largest step count the renderer takes (a `u32`). */
+const U32_MAX = 2 ** 32 - 1
+
 /** Parses an `ease` value; a message saying what is wrong if it isn't one. */
 export function parseEasing(raw: string): Easing | string {
   const s = raw.trim()
@@ -39,7 +44,8 @@ export function parseEasing(raw: string): Easing | string {
   if (name === 'cubic-bezier') {
     if (args.length !== 4) return `\`cubic-bezier\` takes 4 numbers, not ${args.length}`
     const n = args.map(Number)
-    const bad = args.findIndex((a, i) => a === '' || !Number.isFinite(n[i]))
+    // Decimal numbers only, as Rust's `f32` parser reads them (no `0x…`, no `Infinity`).
+    const bad = args.findIndex((a, i) => !DECIMAL.test(a) || !Number.isFinite(n[i]))
     if (bad >= 0) return `\`${args[bad]}\` is not a number`
     const [x1, y1, x2, y2] = n
     if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) return 'the x values of `cubic-bezier` must be from 0 to 1'
@@ -48,7 +54,7 @@ export function parseEasing(raw: string): Easing | string {
   if (name === 'steps') {
     if (args.length > 2) return '`steps` takes a count and an optional position'
     const n = Number(args[0])
-    if (!/^\+?\d+$/.test(args[0]) || n < 1) return `\`${args[0]}\` is not a positive whole number`
+    if (!/^\+?\d+$/.test(args[0]) || n < 1 || n > U32_MAX) return `\`${args[0]}\` is not a positive whole number`
     const positions: Record<string, StepPosition> = {
       'jump-end': 'end',
       end: 'end',
@@ -58,7 +64,9 @@ export function parseEasing(raw: string): Easing | string {
       'jump-both': 'both',
     }
     const pos = args.length > 1 ? positions[args[1]] : 'end'
-    if (!pos) return `unknown step position \`${args[1]}\``
+    if (!pos) {
+      return `unknown step position \`${args[1]}\`; expected jump-start, jump-end, jump-none, jump-both, start or end`
+    }
     if (pos === 'none' && n < 2) return '`steps` with `jump-none` needs at least 2 steps'
     return { kind: 'steps', n, pos }
   }

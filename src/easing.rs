@@ -427,4 +427,30 @@ mod tests {
         assert!(Easing::parse("steps(1, jump-none)").is_err());
         assert!(Easing::parse("steps(2, sideways)").is_err());
     }
+
+    /// The cases in `tests/easing-cases.json`, which the editor's
+    /// `web/src/lib/easing.ts` checks too, so the two can't disagree.
+    #[test]
+    fn shared_cases() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/easing-cases.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let parsed = Easing::parse(input);
+            if let Some(error) = case.get("error") {
+                assert_eq!(parsed, Err(error.as_str().unwrap().to_owned()), "{input:?}");
+                continue;
+            }
+            let e = parsed.unwrap_or_else(|err| panic!("{input:?}: {err}"));
+            for sample in case["samples"].as_array().unwrap() {
+                let x = sample[0].as_f64().unwrap() as f32;
+                let y = sample[1].as_f64().unwrap() as f32;
+                let got = e.apply(x);
+                assert!(
+                    (got - y).abs() < 1e-4,
+                    "{input:?} at {x}: {got}, expected {y}"
+                );
+            }
+        }
+    }
 }
