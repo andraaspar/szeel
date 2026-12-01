@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { css, cusp, inGamut, lerpOklch, maxChroma, rgb8 } from './color'
+import { css, cusp, inGamut, lerpOklch, maxChroma, rgb8, rgb8AtHue } from './color'
 
 const HUES = [0, 30, 90, 145, 200, 265, 330]
 
@@ -20,6 +20,23 @@ describe('rgb8', () => {
       expect(v).toBeGreaterThanOrEqual(0)
       expect(v).toBeLessThanOrEqual(255)
     }
+  })
+})
+
+describe('rgb8AtHue', () => {
+  it('gives what rgb8 does, give or take 1, and leaves alpha alone', () => {
+    const out = new Uint8ClampedArray(8).fill(7)
+    for (const h of HUES) {
+      const paint = rgb8AtHue(h)
+      for (let l = 0; l <= 1; l += 0.05) {
+        for (let c = 0; c <= 0.4; c += 0.02) {
+          paint(l, c, out, 4)
+          const want = rgb8(l, c, h)
+          for (let j = 0; j < 3; j++) expect(Math.abs(out[4 + j] - want[j])).toBeLessThanOrEqual(1)
+        }
+      }
+    }
+    expect([...out.subarray(0, 4), out[7]]).toEqual([7, 7, 7, 7, 7])
   })
 })
 

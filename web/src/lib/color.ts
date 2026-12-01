@@ -10,17 +10,22 @@ export type Lcha = [number, number, number, number]
 /** OKLCH to linear sRGB, unclipped. */
 export function linearSrgb(l: number, c: number, h: number): [number, number, number] {
   const r = (h * Math.PI) / 180
-  const a = c * Math.cos(r)
-  const b = c * Math.sin(r)
+  const out: [number, number, number] = [0, 0, 0]
+  oklabToLinearSrgb(l, c * Math.cos(r), c * Math.sin(r), out)
+  return out
+}
+
+/** OKLab to linear sRGB, unclipped, written into `out` (so painting pixels allocates nothing). */
+function oklabToLinearSrgb(l: number, a: number, b: number, out: [number, number, number]) {
   const l_ = l + 0.3963377774 * a + 0.2158037573 * b
   const m_ = l - 0.1055613458 * a - 0.0638541728 * b
   const s_ = l - 0.0894841775 * a - 1.291485548 * b
-  const [L, M, S] = [l_ ** 3, m_ ** 3, s_ ** 3]
-  return [
-    4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S,
-    -1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S,
-    -0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S,
-  ]
+  const L = l_ * l_ * l_
+  const M = m_ * m_ * m_
+  const S = s_ * s_ * s_
+  out[0] = 4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S
+  out[1] = -1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S
+  out[2] = -0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S
 }
 
 const EPS = 1e-4
@@ -33,6 +38,32 @@ export function inGamut(l: number, c: number, h: number): boolean {
 function encode(v: number): number {
   const x = Math.min(1, Math.max(0, v))
   return Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055))
+}
+
+/** How finely encodeFast samples the gamma curve: enough to give what encode does, give or take 1. */
+const ENCODE_STEPS = 1 << 14
+const encodeTable = Uint8Array.from({ length: ENCODE_STEPS + 1 }, (_, i) => encode(i / ENCODE_STEPS))
+
+/** encode() from a table, for painting many pixels. (`+ 0.5 | 0` rounds; Math.round took twice as long in the colour picker.) */
+function encodeFast(v: number): number {
+  return encodeTable[v <= 0 ? 0 : v >= 1 ? ENCODE_STEPS : (v * ENCODE_STEPS + 0.5) | 0]
+}
+
+/**
+ * Writes OKLCH colours of hue `h` as 8-bit sRGB into `out` at `i`, clipping:
+ * rgb8 with the hue's trigonometry done once and the gamma curve from a
+ * table, for painting many pixels of one hue.
+ */
+export function rgb8AtHue(h: number): (l: number, c: number, out: Uint8ClampedArray, i: number) => void {
+  const r = (h * Math.PI) / 180
+  const [cos, sin] = [Math.cos(r), Math.sin(r)]
+  const rgb: [number, number, number] = [0, 0, 0]
+  return (l, c, out, i) => {
+    oklabToLinearSrgb(l, c * cos, c * sin, rgb)
+    out[i] = encodeFast(rgb[0])
+    out[i + 1] = encodeFast(rgb[1])
+    out[i + 2] = encodeFast(rgb[2])
+  }
 }
 
 /** OKLCH as 8-bit sRGB, clipping colours outside the gamut. */
