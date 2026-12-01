@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { EaseSite, PathInfo, StopColor } from './types'
   import { css } from './color'
+  import { pressSelect } from './click-select'
   import { fmtPrecision } from './format'
   import { easeNotString, easeText, gradientLinks, spanOf } from './edits'
   import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
@@ -128,7 +129,7 @@
 
   // --- Pointer handling
 
-  /** What a click with no drag does on release: keep only this stop or easing selected, or drop it. */
+  /** What a click with no drag does on release (see pressSelect): keep only this stop or easing selected, or drop it. */
   type Click = { kind: 'stop'; key: StopKey } | { kind: 'ease'; key: EaseKey }
 
   type Gesture = {
@@ -155,19 +156,9 @@
     e.preventDefault()
     host.focus()
     const key = stopKey(gi, si)
-    let click: Click | null = null
-    if (e.ctrlKey || e.metaKey) {
-      const next = new Set(selected)
-      if (!next.delete(key)) next.add(key)
-      onselect(next, eases)
-    } else if (e.shiftKey) {
-      onselect(new Set([...selected, key]), eases)
-    } else if (selected.has(key)) {
-      click = { kind: 'stop', key } // Keep the selection for a drag; a plain click narrows it.
-    } else {
-      onselect(new Set([key]), none())
-    }
-    grab(e, click)
+    const p = pressSelect(selected, key, e)
+    if (!p.deferred) onselect(p.next, p.replaced ? none() : eases)
+    grab(e, p.deferred ? { kind: 'stop', key } : null)
   }
 
   /** Clicking an easing's marker selects that easing, for the Easing view. */
@@ -176,19 +167,9 @@
     e.stopPropagation()
     e.preventDefault()
     host.focus()
-    let click: Click | null = null
-    if (e.ctrlKey || e.metaKey) {
-      const next = new Set(eases)
-      if (!next.delete(key)) next.add(key)
-      onselect(selected, next)
-    } else if (e.shiftKey) {
-      onselect(selected, new Set([...eases, key]))
-    } else if (eases.has(key)) {
-      click = { kind: 'ease', key }
-    } else {
-      onselect(none(), new Set([key]))
-    }
-    grab(e, click, false)
+    const p = pressSelect(eases, key, e)
+    if (!p.deferred) onselect(p.replaced ? none() : selected, p.next)
+    grab(e, p.deferred ? { kind: 'ease', key } : null, false)
   }
 
   /** Grabbing a strip takes the whole gradient. */
