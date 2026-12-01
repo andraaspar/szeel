@@ -973,20 +973,10 @@ impl Parser {
         let Some(e) = node.entry("ease") else {
             return Ok(Easing::Linear);
         };
-        match e.value() {
-            KdlValue::String(s) => Easing::parse(s).map_err(|msg| {
-                self.err(
-                    Diag::error(e.span(), format!("bad `ease`: {msg}"))
-                        .label("here")
-                        .help(format!("expected one of: {EASING_NAMES}")),
-                )
-            }),
-            _ => Err(self.err(
-                Diag::error(e.span(), "`ease` must be a string")
-                    .label("not a string")
-                    .help(format!("expected one of: {EASING_NAMES}")),
-            )),
-        }
+        ease_value(e.value()).map_err(|msg| {
+            let label = if e.value().is_string() { "here" } else { "not a string" };
+            self.err(Diag::error(e.span(), msg).label(label).help(format!("expected one of: {EASING_NAMES}")))
+        })
     }
 
     fn stop(&mut self, node: &KdlNode) -> R<Stop> {
@@ -1151,6 +1141,14 @@ impl Parser {
             ok = false;
         }
         if ok { Ok(args) } else { Err(Failed) }
+    }
+}
+
+/// What an `ease` value means, or why it is wrong (the message szeel reports).
+pub fn ease_value(v: &KdlValue) -> Result<Easing, String> {
+    match v {
+        KdlValue::String(s) => Easing::parse(s).map_err(|msg| format!("bad `ease`: {msg}")),
+        _ => Err("`ease` must be a string".into()),
     }
 }
 

@@ -932,6 +932,7 @@ loop {
       <EasingEditor
         value={first?.site.ease ?? null}
         notString={!!first && easeNotString(first.site)}
+        error={first?.site.error ?? null}
         count={selectedEases.length}
         label={first?.label ?? ''}
         from={first?.from ?? null}

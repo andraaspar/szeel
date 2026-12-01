@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use szeel::geometry::Polyline;
 use szeel::hobby::{Cubic, hobby_cusps};
-use szeel::parse::{Scene, parse};
+use szeel::parse::{Scene, ease_value, parse};
 
 /// Maps byte offsets in a UTF-8 string to UTF-16 offsets.
 struct Offsets {
@@ -104,8 +104,6 @@ struct GradientInfo {
     /// direction it runs in; `None` if the path has no curve or no side at `t`.
     origin: Option<[f32; 2]>,
     dir: Option<[f32; 2]>,
-    /// Stop distances, in file order.
-    stops: Vec<f64>,
     /// Every `stop` node, in file order, so indices match `target=n`.
     colors: Vec<StopColor>,
     /// Its easing into the next gradient along `t`.
@@ -120,17 +118,21 @@ struct Ease {
     ease: Option<String>,
     /// Source range of the whole `ease=…` entry, if there is one.
     er: Option<[usize; 2]>,
+    /// Why the value is wrong, as szeel reports it; `None` if there is no
+    /// `ease` or it is valid.
+    error: Option<String>,
     /// Where a new `ease=…` goes: the end of the node's last entry.
     ea: usize,
 }
 
 impl Ease {
     fn of(node: &KdlNode, off: &Offsets) -> Ease {
-        let entry = node.entries().iter().rfind(|e| e.name().is_some_and(|n| n.value() == "ease"));
+        let entry = node.entry("ease");
         let end = node.entries().last().map(|e| e.span()).unwrap_or(node.name().span());
         Ease {
             ease: entry.and_then(|e| e.value().as_string()).map(str::to_owned),
             er: entry.map(|e| off.range(e.span())),
+            error: entry.and_then(|e| ease_value(e.value()).err()),
             ea: off.map(end.offset() + end.len()),
         }
     }
@@ -178,12 +180,21 @@ pub struct Analysis {
     elements: Vec<Element>,
 }
 
-fn severity(s: Severity) -> &'static str {
-    match s {
+/// A diagnostic as the editor shows it, from either kind of parse error.
+fn diagnostic(
+    off: &Offsets,
+    severity: Severity,
+    message: String,
+    label: Option<String>,
+    help: Option<String>,
+    span: SourceSpan,
+) -> Diagnostic {
+    let severity = match severity {
         Severity::Error => "error",
         Severity::Warning => "warning",
         Severity::Advice => "info",
-    }
+    };
+    Diagnostic { severity, message, label, help, range: off.range(span) }
 }
 
 /// Parses `src` and describes it for the editor.
@@ -200,24 +211,13 @@ pub fn analyze(src: &str) -> Analysis {
     match parse(src) {
         Err(e) => {
             for d in e.diagnostics {
-                out.diagnostics.push(Diagnostic {
-                    severity: severity(d.severity),
-                    message: d.message.unwrap_or_else(|| "syntax error".into()),
-                    label: d.label,
-                    help: d.help,
-                    range: off.range(d.span),
-                });
+                let message = d.message.unwrap_or_else(|| "syntax error".into());
+                out.diagnostics.push(diagnostic(&off, d.severity, message, d.label, d.help, d.span));
             }
         }
         Ok(parsed) => {
             for d in parsed.diagnostics {
-                out.diagnostics.push(Diagnostic {
-                    severity: severity(d.severity),
-                    message: d.message,
-                    label: d.label,
-                    help: d.help,
-                    range: off.range(d.span),
-                });
+                out.diagnostics.push(diagnostic(&off, d.severity, d.message, d.label, d.help, d.span));
             }
             if let Some(scene) = &parsed.scene {
                 out.ok = true;
@@ -328,7 +328,6 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
             let args = |s: &KdlNode| -> Vec<Option<f64>> {
                 s.entries().iter().filter(|e| e.name().is_none()).map(|e| number(e.value())).collect()
             };
-            let stops = stop_nodes.iter().filter_map(|s| args(s).first().copied().flatten()).collect();
             let colors = stop_nodes
                 .iter()
                 .map(|s| {
@@ -355,7 +354,6 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
                 colors,
                 origin: ray.map(|r| r.0),
                 dir: ray.map(|r| r.1),
-                stops,
                 ease: Ease::of(g, off),
             })
         })
@@ -431,14 +429,17 @@ pub fn scene(src: &str, scale_by: f64) -> Option<Scene> {
 mod tests {
     use super::*;
 
+    /// The part of `src` that a `[from, to]` range from the analysis covers.
+    fn slice<'a>(src: &'a str, r: &serde_json::Value) -> &'a str {
+        &src[r[0].as_u64().unwrap() as usize..r[1].as_u64().unwrap() as usize]
+    }
+
     #[test]
     fn spans_cover_values() {
         let src = "image width=10 height=10\nloop {\n    node 1 2.5\n    node 7 8 // c\n    gradient 0 { stop 0 0.5 0.1 0; }\n}\n";
         let a = serde_json::to_value(analyze(src)).unwrap();
         let p = &a["paths"][0];
-        let s = |r: &serde_json::Value| {
-            &src[r[0].as_u64().unwrap() as usize..r[1].as_u64().unwrap() as usize]
-        };
+        let s = |r| slice(src, r);
         assert_eq!(s(&p["points"][0]["xr"]), "1");
         assert_eq!(s(&p["points"][0]["yr"]), "2.5");
         assert_eq!(s(&p["points"][1]["yr"]), "8");
@@ -450,9 +451,7 @@ mod tests {
         let src = "image width=10 height=10\npath {\n    node 0 0\n    cusp 5 5\n    node 9 0\n}\n";
         let a = serde_json::to_value(analyze(src)).unwrap();
         let pts = &a["paths"][0]["points"];
-        let s = |r: &serde_json::Value| {
-            &src[r[0].as_u64().unwrap() as usize..r[1].as_u64().unwrap() as usize]
-        };
+        let s = |r| slice(src, r);
         assert_eq!(pts[0]["cusp"], false);
         assert_eq!(s(&pts[0]["nr"]), "node");
         assert_eq!(pts[1]["cusp"], true);
@@ -477,12 +476,11 @@ mod tests {
         assert_eq!(l["children"][0]["kind"], "mask");
         assert_eq!(l["children"][0]["children"][0]["target"], "a");
         let g = &a["paths"][0]["gradients"][0];
-        assert_eq!(g["stops"], serde_json::json!([0.0, 4.0]));
         assert_eq!(g["origin"], serde_json::json!([5.0, 0.0]));
         assert_eq!(g["dir"], serde_json::json!([0.0, -1.0]));
         assert_eq!(g["colors"][1]["lcha"], serde_json::json!([0.0, 0.0, 0.0, 0.0]));
         assert_eq!(g["colors"][0]["lcha"][3], 1.0);
-        let r = |v: &serde_json::Value| &src[v[0].as_u64().unwrap() as usize..v[1].as_u64().unwrap() as usize];
+        let r = |v| slice(src, v);
         assert_eq!(r(&g["tr"]), "1.5");
         assert!(r(&g["colors"][1]["node"]).starts_with("stop 4"));
         assert_eq!(g["colors"][1]["d"], 4.0);
@@ -494,7 +492,7 @@ mod tests {
     fn easing() {
         let src = "image width=10 height=10\npath {\n    node 0 0\n    node 9 0\n    gradient 1 ease=in {\n        stop 0 0 0 0 ease=\"steps(3)\" target=1 // c\n        stop 2 0 0 0 1;\n        stop 4 0 0 0 ease=1\n    }\n    gradient 3 { stop 0 0 0 0; }\n}\n";
         let a = serde_json::to_value(analyze(src)).unwrap();
-        let r = |v: &serde_json::Value| &src[v[0].as_u64().unwrap() as usize..v[1].as_u64().unwrap() as usize];
+        let r = |v| slice(src, v);
         let at = |v: &serde_json::Value| &src[..v.as_u64().unwrap() as usize];
         let g = &a["paths"][0]["gradients"];
         assert_eq!(g[0]["ease"], "in");
@@ -511,6 +509,23 @@ mod tests {
         // Not a string: no value, but the entry is there to replace.
         assert_eq!(c[2]["ease"], serde_json::Value::Null);
         assert_eq!(r(&c[2]["er"]), "ease=1");
+    }
+
+    #[test]
+    fn easing_errors() {
+        let src = "image width=10 height=10\npath {\n    node 0 0\n    node 9 0\n    gradient 1 ease=\"wobble\" {\n        stop 0 0 0 0 ease=1\n        stop 2 0 0 0 ease=\"steps(3)\"\n        stop 4 0 0 0\n    }\n}\n";
+        let a = serde_json::to_value(analyze(src)).unwrap();
+        let g = &a["paths"][0]["gradients"][0];
+        let c = &g["colors"];
+        // Invalid string, not a string, valid, none.
+        assert_eq!(g["error"], "bad `ease`: unknown easing function `wobble`");
+        assert_eq!(c[0]["error"], "`ease` must be a string");
+        assert_eq!(c[1]["error"], serde_json::Value::Null);
+        assert_eq!(c[2]["error"], serde_json::Value::Null);
+        // The same messages the Problems panel shows.
+        let messages: Vec<_> = a["diagnostics"].as_array().unwrap().iter().map(|d| &d["message"]).collect();
+        assert!(messages.contains(&&g["error"]), "{messages:?}");
+        assert!(messages.contains(&&c[0]["error"]), "{messages:?}");
     }
 
     #[test]

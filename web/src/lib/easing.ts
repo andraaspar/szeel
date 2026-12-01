@@ -1,6 +1,8 @@
+// Kept in line with `src/easing.rs` by the cases both test: tests/easing-cases.json.
 /**
  * CSS easing functions as szeel reads them from `ease=…` (see `src/easing.rs`):
- * parsing, evaluating and writing them back.
+ * parsing, evaluating and writing them back. Whether a scene's `ease` is valid
+ * comes from szeel itself (`EaseSite.error`); this is for drawing and editing.
  */
 
 import { fmt } from './format'

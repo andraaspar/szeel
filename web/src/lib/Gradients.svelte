@@ -3,7 +3,7 @@
   import { css } from './color'
   import { pressSelect } from './click-select'
   import { fmtPrecision } from './format'
-  import { easeNotString, easeText, gradientLinks, spanOf } from './edits'
+  import { easeText, gradientLinks, spanOf } from './edits'
   import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
   import type { EaseKey, StopKey } from './keys'
   import { easingOf, easingPath } from './easing'
@@ -123,7 +123,7 @@
   /** How an easing's marker looks: its glyph, whether it is linear, and whether it is invalid. */
   function marker(site: EaseSite) {
     const e = easingOf(site.ease)
-    const bad = !e || easeNotString(site)
+    const bad = site.error !== null
     return { d: e ? easingPath(e, 2.5, 2.5, EM - 5, EM - 5, 16) : '', linear: !bad && e?.kind === 'linear', bad }
   }
 

@@ -201,10 +201,11 @@
       if (!g.origin || !g.dir) continue
       const [ox, oy] = [sx(g.origin[0]), sy(g.origin[1])]
       const [dx, dy] = g.dir
-      const far = Math.max(0, ...g.stops) * zoom
+      const stops = g.colors.flatMap((c) => c.d ?? [])
+      const far = Math.max(0, ...stops) * zoom
       const len = Math.max(far, STUB)
       out += `M${ox} ${oy}L${ox + dx * len} ${oy + dy * len}`
-      for (const d of g.stops) {
+      for (const d of stops) {
         const [cx, cy] = [ox + dx * d * zoom, oy + dy * d * zoom]
         out += `M${cx - dy * TICK} ${cy + dx * TICK}L${cx + dy * TICK} ${cy - dx * TICK}`
       }

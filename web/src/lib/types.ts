@@ -44,6 +44,8 @@ export interface EaseSite {
   ease: string | null
   /** The whole `ease=…` entry, if there is one. */
   er: Range | null
+  /** Why the value is wrong, as szeel reports it; null if there is no `ease` or it is valid. */
+  error: string | null
   /** Where a new `ease=…` goes: the end of the node's last entry. */
   ea: number
 }
@@ -57,8 +59,6 @@ export interface GradientInfo extends EaseSite {
   /** The point it runs out from and its unit direction; null where the path has no side at `t`. */
   origin: [number, number] | null
   dir: [number, number] | null
-  /** Stop distances, in file order. */
-  stops: number[]
   /** Every `stop` node, in file order, so indices match `target=n`. */
   colors: StopColor[]
 }

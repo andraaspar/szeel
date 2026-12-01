@@ -4,6 +4,7 @@
  * written as KDL rather than as hand-counted offsets.
  */
 import type { Change } from './edits'
+import { parseEasing } from './easing'
 import type { GradientInfo, PathInfo, PointInfo, Range, StopColor } from './types'
 
 /** Applies `changes` (in the coordinates of `text`) from back to front. Nulls are skipped. */
@@ -123,8 +124,12 @@ function easeSite(text: string, h: Head) {
     if (v.startsWith('"')) ease = JSON.parse(v)
     else if (/^[a-z][a-z-]*$/i.test(v)) ease = v
   }
+  const parsed = ease === null ? null : parseEasing(ease)
+  const error = er === null ? null
+    : ease === null ? '`ease` must be a string'
+    : typeof parsed === 'string' ? `bad \`ease\`: ${parsed}` : null
   const last = h.entries[h.entries.length - 1] ?? h.name
-  return { ease, er, ea: last[1] }
+  return { ease, er, error, ea: last[1] }
 }
 
 export function pointFrom(text: string, from: number): PointInfo {
@@ -165,7 +170,6 @@ export function gradientFrom(text: string, from: number): GradientInfo {
     tr,
     origin: null,
     dir: null,
-    stops: colors.flatMap((c) => (c.d === null ? [] : [c.d])),
     colors,
     ...easeSite(text, h),
   }

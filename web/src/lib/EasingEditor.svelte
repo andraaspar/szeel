@@ -12,6 +12,8 @@
     value: string | null
     /** Whether it has an `ease` that isn't a string. */
     notString: boolean
+    /** Why its `ease` is wrong, as szeel reports it; null if it is valid. */
+    error: string | null
     /** How many easings are selected. */
     count: number
     /** What the first selected easing is between, e.g. "stop 0 → stop 1". */
@@ -26,7 +28,7 @@
     /** Sets the selected easings to a value in one go. */
     onset: (value: string) => void
   }
-  let { value, notString, count, label, from, to, onstart, onchange, onend, onset }: Props = $props()
+  let { value, notString, error, count, label, from, to, onstart, onchange, onend, onset }: Props = $props()
 
   let width = $state(0)
   let height = $state(0)
@@ -34,9 +36,16 @@
   /** The value as last set here, shown until the scene catches up with it. */
   const live = new Held<string>()
   const shownValue = $derived(live.value ?? value)
-  const parsed = $derived(notString && live.value === null ? 'it must be a string' : shownValue === null ? LINEAR : parseEasing(shownValue))
+  /**
+   * The easing shown, or why there is none: szeel's own verdict on the
+   * scene's value, but parseEasing's on a value held here, since the
+   * analysis lags behind.
+   */
+  const parsed = $derived(
+    live.value === null && error !== null ? error : shownValue === null ? LINEAR : parseEasing(shownValue),
+  )
   const easing = $derived<Easing | null>(typeof parsed === 'string' ? null : parsed)
-  const error = $derived(typeof parsed === 'string' ? parsed : null)
+  const shownError = $derived(typeof parsed === 'string' ? parsed : null)
 
   $effect(() => {
     if (!gesture) live.settle(value ?? 'no', (a, b) => a === b)
@@ -299,8 +308,8 @@
           onkeydown={(e) => e.key === 'Escape' && ((typed = null), (typedError = null), e.currentTarget.blur())}
         />
       </label>
-      {#if typedError ?? error}
-        <div class="error">{typedError ?? `Not a valid easing: ${error}`}</div>
+      {#if typedError ?? shownError}
+        <div class="error">{typedError ?? shownError}</div>
       {/if}
     </div>
   {:else}

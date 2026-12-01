@@ -423,7 +423,7 @@ describe('moveGradient off the sides of a loop', () => {
 })
 
 describe('easeNotString and easeText', () => {
-  const site = (ease: string | null, er: [number, number] | null): EaseSite => ({ ease, er, ea: 0 })
+  const site = (ease: string | null, er: [number, number] | null): EaseSite => ({ ease, er, error: null, ea: 0 })
 
   it('tells an ease that is a string, missing, or not a string', () => {
     expect(easeNotString(site('ease-in', [0, 12]))).toBe(false)
