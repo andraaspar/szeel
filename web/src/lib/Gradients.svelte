@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PathInfo, StopColor } from './types'
   import type { Lcha } from './color'
-  import { gradientLinks } from './edits'
+  import { gradientLinks, spanOf } from './edits'
   import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
   import type { EaseKey, StopKey } from './keys'
   import { easingOf, easingPath } from './easing'
@@ -74,8 +74,7 @@
 
   /** Whether `t` is where the path has a gradient side or cap. */
   function valid(t: number) {
-    if (!path) return false
-    return path.closed ? (t >= 1 && t < 2) || (t >= 3 && t < 4) : t >= 0 && t < 4
+    return !!path && spanOf(path.closed, t) !== null
   }
 
   function css(lcha: Lcha | null) {

@@ -146,14 +146,42 @@ export function layoutChanges(from: string, to: string): Change[] | null {
 }
 
 /**
- * Moves gradient `g` of `path` to `t`, kept where the path has gradients
- * (on a `loop`, on the side it is on) and written with `decimals` decimals.
+ * The stretches of `t` that have gradients, half-open: [lo, hi). An open
+ * path has them all along; a `loop` only on its two sides, not on its caps.
+ */
+export function gradientSpans(closed: boolean): [number, number][] {
+  return closed
+    ? [
+        [1, 2],
+        [3, 4],
+      ]
+    : [[0, 4]]
+}
+
+/** The span of `t` that has gradients and holds `t`, or null if `t` is in none. */
+export function spanOf(closed: boolean, t: number): [number, number] | null {
+  return gradientSpans(closed).find(([lo, hi]) => t >= lo && t < hi) ?? null
+}
+
+/** The span of `t` that has gradients nearest to `t`; the later one where two are as near. */
+function nearestSpan(closed: boolean, t: number): [number, number] {
+  let best = gradientSpans(closed)[0]
+  let bestD = Infinity
+  for (const span of gradientSpans(closed)) {
+    const d = Math.max(0, span[0] - t, t - span[1])
+    if (d <= bestD) [best, bestD] = [span, d]
+  }
+  return best
+}
+
+/**
+ * Moves gradient `g` of `path` to `t`, kept in the span of `t` with gradients
+ * that it is in (or nearest to) and written with `decimals` decimals.
  */
 export function moveGradient(path: PathInfo, g: GradientInfo, t: number, decimals: number): Change {
-  const ulp = 10 ** -decimals
-  let [lo, hi] = [0, 4 - ulp]
-  if (path.closed) [lo, hi] = g.t < 2.5 ? [1, 2 - ulp] : [3, 4 - ulp]
-  return { from: g.tr[0], to: g.tr[1], insert: fmt(Math.min(hi, Math.max(lo, t)), decimals) }
+  const [lo, hi] = spanOf(path.closed, g.t) ?? nearestSpan(path.closed, g.t)
+  const max = hi - 10 ** -decimals
+  return { from: g.tr[0], to: g.tr[1], insert: fmt(Math.min(max, Math.max(lo, t)), decimals) }
 }
 
 /** The number of decimals a coordinate is written with. */
@@ -262,13 +290,8 @@ export interface GradientLink {
  * gradient alone in its loop has nothing to ease into.
  */
 export function gradientLinks(path: PathInfo): GradientLink[] {
-  const loops = path.closed
-    ? [
-        [1, 1],
-        [3, 1],
-      ]
-    : [[0, 4]]
-  return loops.flatMap(([lo, period]) => {
+  return gradientSpans(path.closed).flatMap(([lo, hi]) => {
+    const period = hi - lo
     const gs = path.gradients
       .map((g, i) => ({ t: g.t, i }))
       .filter(({ t }) => t >= lo && t < lo + period)

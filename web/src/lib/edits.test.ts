@@ -4,6 +4,7 @@ import {
   deletePoint,
   fmt,
   gradientLinks,
+  gradientSpans,
   insertPoint,
   layoutChanges,
   moveGradient,
@@ -13,6 +14,7 @@ import {
   segmentStarts,
   setEase,
   setStopColor,
+  spanOf,
   toggleCusp,
 } from './edits'
 import type { PathInfo, PointInfo } from './types'
@@ -404,5 +406,38 @@ describe('pathAt', () => {
   it('gives -1 outside every path', () => {
     expect(pathAt(ps, 0)).toBe(-1)
     expect(pathAt([], 0)).toBe(-1)
+  })
+})
+
+describe('gradientSpans and spanOf', () => {
+  it('gives an open path one span, and a loop its two sides', () => {
+    expect(gradientSpans(false)).toEqual([[0, 4]])
+    expect(gradientSpans(true)).toEqual([
+      [1, 2],
+      [3, 4],
+    ])
+  })
+
+  it('finds the span holding t, half-open', () => {
+    expect(spanOf(false, 0)).toEqual([0, 4])
+    expect(spanOf(false, 4)).toBeNull()
+    expect(spanOf(true, 1)).toEqual([1, 2])
+    expect(spanOf(true, 2)).toBeNull()
+    expect(spanOf(true, 3.99)).toEqual([3, 4])
+    expect(spanOf(true, 0.5)).toBeNull()
+  })
+})
+
+describe('moveGradient off the sides of a loop', () => {
+  const at = (t: number) => {
+    const [p] = paths(`loop { node 0 0; node 9 0; node 9 9; gradient ${t} { stop 0 0 0 0; } }`)
+    return moveGradient(p, p.gradients[0], 9, 2).insert
+  }
+
+  it('keeps a gradient on a cap to the nearest side, the later one at the middle', () => {
+    expect(at(0.5)).toBe('1.99')
+    expect(at(2.2)).toBe('1.99')
+    expect(at(2.5)).toBe('3.99')
+    expect(at(2.8)).toBe('3.99')
   })
 })
