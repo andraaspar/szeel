@@ -3,6 +3,8 @@
  * parsing, evaluating and writing them back.
  */
 
+import { fmt } from './format'
+
 export type StepPosition = 'start' | 'end' | 'none' | 'both'
 
 export type Easing =
@@ -80,16 +82,10 @@ export function easingOf(value: string | null): Easing | null {
   return typeof e === 'string' ? null : e
 }
 
-/** Rounds to at most 3 decimals, for writing. */
-const num = (v: number) => {
-  const n = Number(v.toFixed(3))
-  return String(Object.is(n, -0) ? 0 : n)
-}
-
 function same(a: Easing, b: Easing) {
   if (a.kind !== b.kind) return false
   if (a.kind === 'bezier' && b.kind === 'bezier') {
-    return num(a.x1) === num(b.x1) && num(a.y1) === num(b.y1) && num(a.x2) === num(b.x2) && num(a.y2) === num(b.y2)
+    return (['x1', 'y1', 'x2', 'y2'] as const).every((k) => fmt(a[k], 3) === fmt(b[k], 3))
   }
   if (a.kind === 'steps' && b.kind === 'steps') return a.n === b.n && a.pos === b.pos
   return true
@@ -99,7 +95,7 @@ function same(a: Easing, b: Easing) {
 export function formatEasing(e: Easing): string {
   const k = KEYWORDS.find((k) => same(k.easing, e))
   if (k) return k.value
-  if (e.kind === 'bezier') return `cubic-bezier(${num(e.x1)}, ${num(e.y1)}, ${num(e.x2)}, ${num(e.y2)})`
+  if (e.kind === 'bezier') return `cubic-bezier(${fmt(e.x1, 3)}, ${fmt(e.y1, 3)}, ${fmt(e.x2, 3)}, ${fmt(e.y2, 3)})`
   if (e.kind === 'steps') return e.pos === 'end' ? `steps(${e.n})` : `steps(${e.n}, jump-${e.pos})`
   return 'no'
 }

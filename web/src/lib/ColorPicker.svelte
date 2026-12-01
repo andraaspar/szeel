@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { css, cusp, cuspColors, rgb8 } from './color'
   import type { Lch, Lcha } from './color'
+  import { fmt } from './format'
 
   interface Props {
     /** The colour of the first selected stop, as OKLCH and alpha; null if no stop with a colour is selected. */
@@ -267,8 +268,6 @@
     { label: 'H', step: 1, digits: 1 },
     { label: 'α', step: 0.01, digits: 2 },
   ]
-
-  const fmt = (v: number, digits: number) => String(Number(v.toFixed(digits)))
 
   onMount(() => () => clearTimeout(liveTimer))
 </script>

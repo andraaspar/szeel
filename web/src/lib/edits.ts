@@ -1,3 +1,4 @@
+import { fmt } from './format'
 import type { EaseSite, GradientInfo, PathInfo, PointInfo, StopColor } from './types'
 
 /** One text replacement, in the coordinates of the text it applies to. */
@@ -5,13 +6,6 @@ export interface Change {
   from: number
   to: number
   insert: string
-}
-
-/** Formats a coordinate with at most `decimals` decimals and no trailing zeros. */
-export function fmt(v: number, decimals = 0): string {
-  const s = v.toFixed(decimals)
-  const n = Number(s)
-  return Object.is(n, -0) ? '0' : String(n)
 }
 
 export function movePoint(p: PointInfo, x: number, y: number, decimals = 0): Change[] {

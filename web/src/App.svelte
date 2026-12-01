@@ -38,6 +38,7 @@
     toggleCusp,
   } from './lib/edits'
   import type { Change } from './lib/edits'
+  import { fmt } from './lib/format'
   import { gradientEaseKey, nodeKey, parseEaseKey, parseNodeKey, parseStopKey, stopEaseKey, stopKey } from './lib/keys'
   import type { EaseKey, NodeKey, StopKey } from './lib/keys'
   import { SceneDoc } from './lib/doc'
@@ -178,7 +179,6 @@ loop {
     const path = analysis.paths[gradientPath]
     if (!path) return []
     const links = gradientLinks(path)
-    const fmtT = (t: number) => String(Number(t.toFixed(4)))
     return [...selEases]
       .map(parseEaseKey)
       .sort((a, b) => a[0] - b[0] || (a[1] ?? -1) - (b[1] ?? -1))
@@ -187,11 +187,11 @@ loop {
         if (!g) return []
         if (si === null) {
           const next = path.gradients[links.find((l) => l.g === gi)?.next ?? -1]
-          return [{ site: g, label: `Gradient ${fmtT(g.t)} → ${next ? fmtT(next.t) : '?'}`, from: null, to: null }]
+          return [{ site: g, label: `Gradient ${fmt(g.t, 4)} → ${next ? fmt(next.t, 4) : '?'}`, from: null, to: null }]
         }
         const [c, d] = [g.colors[si], g.colors[si + 1]]
         if (!c || !d) return []
-        return [{ site: c, label: `Gradient ${fmtT(g.t)}: stop ${si} → ${si + 1}`, from: c.lcha, to: d.lcha }]
+        return [{ site: c, label: `Gradient ${fmt(g.t, 4)}: stop ${si} → ${si + 1}`, from: c.lcha, to: d.lcha }]
       })
   })
 

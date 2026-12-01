@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   decimalsIn,
   deletePoint,
-  fmt,
   gradientLinks,
   gradientSpans,
   insertPoint,
@@ -19,27 +18,6 @@ import {
 } from './edits'
 import type { PathInfo, PointInfo } from './types'
 import { applyChanges, at, gradient, paths, point, stop } from './test-util'
-
-describe('fmt', () => {
-  it('drops trailing zeros', () => {
-    expect(fmt(1.5, 3)).toBe('1.5')
-    expect(fmt(2, 3)).toBe('2')
-    expect(fmt(0.1 + 0.2, 4)).toBe('0.3')
-  })
-
-  it('turns -0 into 0', () => {
-    expect(fmt(-0)).toBe('0')
-    expect(fmt(-0.0001, 2)).toBe('0')
-    expect(fmt(-0.4)).toBe('0')
-  })
-
-  it('rounds to `decimals`', () => {
-    expect(fmt(12.6)).toBe('13')
-    expect(fmt(-3.6)).toBe('-4')
-    expect(fmt(1.2345, 2)).toBe('1.23')
-    expect(fmt(1.2378, 2)).toBe('1.24')
-  })
-})
 
 describe('movePoint and toggleCusp', () => {
   const text = 'path {\n    node 1.5 2\n    cusp 3 4\n}\n'

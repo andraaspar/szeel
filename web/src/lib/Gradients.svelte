@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { PathInfo, StopColor } from './types'
   import type { Lcha } from './color'
+  import { fmtPrecision } from './format'
   import { gradientLinks, spanOf } from './edits'
   import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
   import type { EaseKey, StopKey } from './keys'
@@ -288,7 +289,6 @@
     { from: 2, label: 'end' },
     { from: 3, label: 'right' },
   ]
-  const fmtD = (d: number) => String(Number(d.toPrecision(6)))
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -310,7 +310,7 @@
   {#if path}
     {#each grid as d}
       <div class="grid" style:top="{y(d)}px" style:left="{PADL - 4}px"></div>
-      <span class="dist" style:top="{y(d)}px" style:width="{PADL - 8}px">{fmtD(d)}</span>
+      <span class="dist" style:top="{y(d)}px" style:width="{PADL - 8}px">{fmtPrecision(d, 6)}</span>
     {/each}
     <div class="axis" style:top="{height - AXIS}px">
       {#each TICKS as t}

@@ -4,6 +4,7 @@
   import type { Easing, StepPosition } from './easing'
   import { css, lerpOklch } from './color'
   import type { Lcha } from './color'
+  import { fmt } from './format'
 
 
   interface Props {
@@ -176,7 +177,6 @@
 
   const glyph = (e: Easing) => easingPath(e, 2, 2, 14, 14, 20)
 
-  const fmtNum = (v: number) => String(Number(v.toFixed(3)))
 
   function setBezier(i: number, raw: string) {
     const v = Number(raw)
@@ -246,7 +246,7 @@
               r="6"
               onpointerdown={(e) => onHandleDown(e, which)}
             >
-              <title>Drag to shape the curve ({fmtNum(hx)}, {fmtNum(hy)})</title>
+              <title>Drag to shape the curve ({fmt(hx, 3)}, {fmt(hy, 3)})</title>
             </circle>
           {/each}
         {/if}
@@ -277,7 +277,7 @@
                 step="0.01"
                 min={k.startsWith('x') ? 0 : undefined}
                 max={k.startsWith('x') ? 1 : undefined}
-                value={fmtNum(handles[k])}
+                value={fmt(handles[k], 3)}
                 onchange={(e) => setBezier(i, e.currentTarget.value)}
               />
             </label>
