@@ -27,6 +27,34 @@ export const KEYWORDS: readonly { value: string; label: string; easing: Easing }
   { value: 'step-end', label: 'Step end', easing: { kind: 'steps', n: 1, pos: 'end' } },
 ]
 
+/** A button in the Easing view: a keyword, or a starting point for one kind of easing. */
+export interface Preset {
+  id: string
+  label: string
+  /** The `ease` value it sets. */
+  value: string
+  easing: Easing
+}
+
+/** The preset for a keyword. */
+function keyword(id: string, value: string): Preset {
+  const k = KEYWORDS.find((k) => k.value === value)
+  if (!k) throw new Error(`no easing keyword \`${value}\``)
+  return { id, ...k }
+}
+
+/** The Easing view's presets, in the order shown: every keyword, and `steps(4)` to start from. */
+export const PRESETS: readonly Preset[] = [
+  keyword('linear', 'no'),
+  keyword('ease', 'yes'),
+  keyword('ease-in', 'in'),
+  keyword('ease-out', 'out'),
+  keyword('ease-in-out', 'in-out'),
+  { id: 'steps', label: 'Steps', value: 'steps(4)', easing: { kind: 'steps', n: 4, pos: 'end' } },
+  keyword('step-start', 'step-start'),
+  keyword('step-end', 'step-end'),
+]
+
 const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 
 /** The largest step count the renderer takes (a `u32`). */

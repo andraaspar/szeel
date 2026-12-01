@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { applyEasing, easingPath, formatEasing, KEYWORDS, LINEAR, parseEasing } from './easing'
-  import type { Easing, StepPosition } from './easing'
+  import { applyEasing, easingPath, formatEasing, LINEAR, parseEasing, PRESETS } from './easing'
+  import type { Easing, Preset, StepPosition } from './easing'
   import { css, lerpOklch } from './color'
   import type { Lcha } from './color'
   import { fmt } from './format'
@@ -153,13 +153,12 @@
 
   // --- Presets and fields
 
-  const PRESETS = [...KEYWORDS.slice(0, 5), { value: 'steps(4)', label: 'Steps', easing: { kind: 'steps', n: 4, pos: 'end' } as Easing }, ...KEYWORDS.slice(5)]
   const current = $derived(easing ? formatEasing(easing) : null)
   const isSteps = $derived(easing?.kind === 'steps' && current !== 'step-start' && current !== 'step-end')
 
-  function pickPreset(p: (typeof PRESETS)[number]) {
+  function pickPreset(p: Preset) {
     // "Steps" keeps the steps already set.
-    if (p.label === 'Steps' && isSteps) return
+    if (p.id === 'steps' && isSteps) return
     set(p.easing)
   }
 
@@ -247,7 +246,7 @@
       </div>
       <div class="presets">
         {#each PRESETS as p}
-          {@const on = p.label === 'Steps' ? isSteps : current === p.value}
+          {@const on = p.id === 'steps' ? isSteps : current === p.value}
           <button class:on title="{p.label} ({p.value})" aria-label={p.label} aria-pressed={on} onclick={() => pickPreset(p)}>
             <svg width="18" height="18" aria-hidden="true"><path d={glyph(p.easing)} /></svg>
           </button>

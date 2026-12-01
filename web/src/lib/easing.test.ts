@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../../../tests/easing-cases.json'
-import { applyEasing, easingOf, formatEasing, KEYWORDS, LINEAR, parseEasing, type Easing } from './easing'
+import { applyEasing, easingOf, formatEasing, KEYWORDS, LINEAR, parseEasing, PRESETS, type Easing } from './easing'
 
 const parse = (s: string): Easing => {
   const e = parseEasing(s)
@@ -145,4 +145,16 @@ describe('cases shared with src/easing.rs', () => {
       for (const [x, y] of c.samples!) expect(Math.abs(applyEasing(e as Easing, x) - y)).toBeLessThan(1e-4)
     })
   }
+})
+
+describe('PRESETS', () => {
+  it('offers every keyword', () => {
+    const values = PRESETS.map((p) => p.value)
+    for (const k of KEYWORDS) expect(values).toContain(k.value)
+  })
+
+  it('has unique ids, and values that read as their easings', () => {
+    expect(new Set(PRESETS.map((p) => p.id)).size).toBe(PRESETS.length)
+    for (const p of PRESETS) expect(parseEasing(p.value)).toEqual(p.easing)
+  })
 })
