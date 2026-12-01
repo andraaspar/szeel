@@ -397,7 +397,7 @@ loop {
       const stops = new Map<number, number>()
       for (const si of sis) {
         const c = g.colors[si]
-        if (c?.d !== null && c?.args[0]) stops.set(si, decimalsIn(text, c.args[0]))
+        if (c && c.d !== null && c.args[0]) stops.set(si, decimalsIn(text, c.args[0]))
       }
       return [{ g, dec: Math.max(2, decimalsIn(text, g.tr)), stops }]
     })
