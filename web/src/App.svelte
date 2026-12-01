@@ -15,7 +15,7 @@
   import Gradients from './lib/Gradients.svelte'
   import ColorPicker from './lib/ColorPicker.svelte'
   import EasingEditor from './lib/EasingEditor.svelte'
-  import type { Lch } from './lib/color'
+  import type { Lch, Lcha } from './lib/color'
   import * as backend from './lib/backend'
   import { installMenu } from './lib/menu'
   import type { AppMenu } from './lib/menu'
@@ -173,8 +173,8 @@ loop {
   interface EaseTarget {
     site: EaseSite
     label: string
-    from: [number, number, number, number] | null
-    to: [number, number, number, number] | null
+    from: Lcha | null
+    to: Lcha | null
   }
 
   /** The selected easings, in file order: between gradients, then between stops. */

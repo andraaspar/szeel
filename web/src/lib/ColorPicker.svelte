@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { css, cusp, cuspColors, rgb8 } from './color'
-  import type { Lch } from './color'
+  import type { Lch, Lcha } from './color'
 
   interface Props {
     /** The colour of the first selected stop, as OKLCH and alpha; null if no stop with a colour is selected. */
-    color: [number, number, number, number] | null
+    color: Lcha | null
     /** How many stops are selected. */
     count: number
     /** Recently picked colours, newest first. */
@@ -25,7 +25,7 @@
   let ramp = $state<HTMLDivElement>()
 
   /** The colour as last set here, shown until the scene catches up with it. */
-  let live = $state<[number, number, number, number] | null>(null)
+  let live = $state<Lcha | null>(null)
   let liveTimer: ReturnType<typeof setTimeout> | undefined
   const shown = $derived(live ?? color)
 
@@ -177,7 +177,7 @@
 
   let gesture: { pointer: number; kind: 'hue' | 'tri' | 'alpha' } | null = null
 
-  function setLive(next: [number, number, number, number]) {
+  function setLive(next: Lcha) {
     clearTimeout(liveTimer)
     live = next
   }
@@ -246,7 +246,7 @@
     if (!shown) return
     const v = Number(raw)
     if (raw.trim() === '' || !Number.isFinite(v)) return
-    const next: [number, number, number, number] = [...shown]
+    const next: Lcha = [...shown]
     next[i] = i === 2 ? ((v % 360) + 360) % 360 : Math.max(0, i === 1 ? v : Math.min(1, v))
     setLive(next)
     liveTimer = setTimeout(() => (live = null), 1500)

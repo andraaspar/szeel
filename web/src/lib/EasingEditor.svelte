@@ -3,8 +3,8 @@
   import { applyEasing, easingPath, formatEasing, KEYWORDS, LINEAR, parseEasing } from './easing'
   import type { Easing, StepPosition } from './easing'
   import { css, lerpOklch } from './color'
+  import type { Lcha } from './color'
 
-  type Lcha = [number, number, number, number]
 
   interface Props {
     /** The first selected easing's `ease` value; null for none (linear). */

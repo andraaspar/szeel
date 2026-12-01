@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PathInfo, StopColor } from './types'
+  import type { Lcha } from './color'
   import { gradientEaseKey, gradientLinks, stopEaseKey, stopKey } from './edits'
   import { easingOf, easingPath } from './easing'
 
@@ -75,7 +76,7 @@
     return path.closed ? (t >= 1 && t < 2) || (t >= 3 && t < 4) : t >= 0 && t < 4
   }
 
-  function css(lcha: [number, number, number, number] | null) {
+  function css(lcha: Lcha | null) {
     if (!lcha) return 'transparent'
     const [l, c, h, a] = lcha
     return `oklch(${l} ${c} ${h} / ${a})`

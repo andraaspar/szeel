@@ -4,6 +4,8 @@
  */
 
 export type Lch = [number, number, number]
+/** OKLCH and alpha. */
+export type Lcha = [number, number, number, number]
 
 /** OKLCH to linear sRGB, unclipped. */
 export function linearSrgb(l: number, c: number, h: number): [number, number, number] {
@@ -95,10 +97,10 @@ export function css(l: number, c: number, h: number, a = 1): string {
  * a missing hue taken from the other colour, L and C premultiplied by alpha.
  */
 export function lerpOklch(
-  [l0, c0, h0, a0]: [number, number, number, number],
-  [l1, c1, h1, a1]: [number, number, number, number],
+  [l0, c0, h0, a0]: Lcha,
+  [l1, c1, h1, a1]: Lcha,
   f: number,
-): [number, number, number, number] {
+): Lcha {
   const a = a0 + (a1 - a0) * f
   if (a <= 0) return [0, 0, 0, 0]
   const l = (l0 * a0 + (l1 * a1 - l0 * a0) * f) / a
