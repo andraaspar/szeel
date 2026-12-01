@@ -45,7 +45,7 @@
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
-  import type { Analysis, EaseSite, GradientInfo, PointInfo, StopColor } from './lib/types'
+  import type { Analysis, EaseSite, GradientInfo, PathInfo, PointInfo, StopColor } from './lib/types'
 
   // --- Examples and new scenes
 
@@ -223,11 +223,9 @@ loop {
     analyzed = t
     keepValidSelection()
     requestRender()
-    flushPendingMove()
+    flushPendingDrag()
   }
 
-  /** The nodes being dragged, as they were when the drag started. */
-  let dragging: Moving[] | null = null
   let lastFullMs = 0
   let fullTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -249,9 +247,9 @@ loop {
     const src = analyzed
     clearTimeout(fullTimer)
     const scale = previewScale()
-    if ((dragging || lastFullMs > 60) && scale < 1) {
+    if ((busy() || lastFullMs > 60) && scale < 1) {
       renderer.render(src, scale).then(show)
-      if (!dragging) fullTimer = setTimeout(() => renderer.render(src, 1).then(show), 250)
+      if (!busy()) fullTimer = setTimeout(() => renderer.render(src, 1).then(show), 250)
     } else {
       renderer.render(src, 1).then(show)
     }
@@ -304,7 +302,7 @@ loop {
 
   /** The user put the cursor somewhere in the code: select the path (and node) it is in. */
   function onCursor(pos: number) {
-    if (dragging || !current()) return
+    if (busy() || !current()) return
     const pi = pathAt(analysis.paths, pos)
     if (pi < 0) return
     const j = analysis.paths[pi].points.findIndex((p) => pos >= p.node[0] && pos <= p.node[1])
@@ -369,6 +367,66 @@ loop {
     if (site) doc.select(site.er?.[0] ?? site.ea, site.er?.[1] ?? site.ea)
   }
 
+  // --- Drags: a begin, any number of updates, then one undoable commit
+
+  /** A drag in progress: turns the latest pointer state into changes against the text at its start. */
+  interface Drag {
+    update(...args: any[]): Change[]
+    /** After the commit, e.g. remembering a colour. */
+    end?(): void
+  }
+
+  let drag: Drag | null = null
+  /**
+   * A drag asked for while the analysis lagged behind the text (e.g. just after
+   * another drag or an edit). Its ranges can't be trusted yet, so it starts once
+   * the analysis catches up, replaying the latest update and the release if they came first.
+   */
+  let pending: { start: () => Drag | null; args: unknown[] | null; ended: boolean } | null = null
+  /** Whether a drag is on: renders are at preview scale meanwhile, and the cursor leaves the selection alone. */
+  const busy = () => drag !== null || pending !== null
+
+  /** Starts a drag. `start` snapshots what it drags, or returns null if there is nothing to drag. */
+  function beginDrag(start: () => Drag | null) {
+    if (drag) endDrag()
+    pending = null
+    if (!current()) {
+      pending = { start, args: null, ended: false }
+      return
+    }
+    drag = start()
+    if (drag) doc.beginTransient()
+  }
+
+  function updateDrag(...args: unknown[]) {
+    if (pending) pending.args = args
+    else if (drag) doc.transient(drag.update(...args))
+  }
+
+  function endDrag() {
+    if (pending) {
+      pending.ended = true
+      return
+    }
+    if (!drag) return
+    const d = drag
+    drag = null
+    doc.commitTransient()
+    d.end?.()
+    clearTimeout(fullTimer)
+    if (analysis.ok) renderer.render(text, 1).then(show)
+  }
+
+  function flushPendingDrag() {
+    if (!pending || !current()) return
+    const p = pending
+    pending = null
+    beginDrag(p.start)
+    if (!drag) return requestRender() // Nothing to drag after all: render in full as usual.
+    if (p.args) updateDrag(...p.args)
+    if (p.ended) endDrag()
+  }
+
   // --- Gradient interactions
 
   /** A gradient holding selected stops, with the decimals its `t` and its stops' distances are written with. */
@@ -378,9 +436,6 @@ loop {
     /** The selected stops, by index, with their decimals. */
     stops: Map<number, number>
   }
-
-  /** The gradients and stops being dragged, as they were when the drag started. */
-  let draggingGradients: MovingGradient[] | null = null
 
   /** The gradients holding a selected stop. */
   function movingGradients(): MovingGradient[] {
@@ -404,8 +459,7 @@ loop {
   }
 
   /** Changes moving gradients `dt` along `t` and their selected stops `dd` further out, rounded to `decimals`. */
-  function gradientChanges(gs: MovingGradient[], dt: number, dd: number, decimals: number): Change[] {
-    const path = analysis.paths[gradientPath]
+  function gradientChanges(path: PathInfo, gs: MovingGradient[], dt: number, dd: number, decimals: number): Change[] {
     const k = 10 ** decimals
     const rd = Math.round(dd * k) / k
     return gs.flatMap(({ g, dec, stops }) => {
@@ -419,36 +473,19 @@ loop {
     })
   }
 
-  function onGradientMoveStart() {
-    if (!current()) return
-    draggingGradients = movingGradients()
-    if (!draggingGradients.length) return (draggingGradients = null)
-    dragging = [] // Renders at preview scale meanwhile, and keeps the cursor from changing the selection.
-    doc.beginTransient()
-  }
-
-  function onGradientMove(dt: number, dd: number, decimals: number) {
-    if (draggingGradients) doc.transient(gradientChanges(draggingGradients, dt, dd, decimals))
-  }
-
-  function onGradientMoveEnd() {
-    if (!draggingGradients) return
-    draggingGradients = null
-    onMoveEnd()
+  function gradientDrag(): Drag | null {
+    const path = analysis.paths[gradientPath]
+    const gs = movingGradients()
+    return gs.length ? { update: (dt: number, dd: number, decimals: number) => gradientChanges(path, gs, dt, dd, decimals) } : null
   }
 
   function onGradientNudge(dt: number, dd: number) {
     if (!current()) return
-    const changes = gradientChanges(movingGradients(), dt, dd, 0)
+    const changes = gradientChanges(analysis.paths[gradientPath], movingGradients(), dt, dd, 0)
     if (changes.length) doc.apply(changes)
   }
 
   // --- Stop colours
-
-  /** The stops whose colour is being dragged, as they were when the drag started. */
-  let coloring: StopColor[] | null = null
-  /** The colour last set by the drag, to remember when it ends. */
-  let coloredLch: Lch | null = null
 
   function colorChanges(stops: StopColor[], lch: Lch | null, a: number | null): Change[] {
     return stops.flatMap((c) => setStopColor(c, lch, a))
@@ -461,25 +498,18 @@ loop {
     store(COLORS_KEY, recentColors)
   }
 
-  function onColorStart() {
-    if (!current() || !selectedColors.length) return
-    coloring = selectedColors
-    coloredLch = null
-    dragging = [] // As for a drag of nodes: preview-scale renders, and the cursor leaves the selection alone.
-    doc.beginTransient()
-  }
-
-  function onColorChange(lch: Lch | null, a: number | null) {
-    if (!coloring) return
-    if (lch) coloredLch = lch
-    doc.transient(colorChanges(coloring, lch, a))
-  }
-
-  function onColorEnd() {
-    if (!coloring) return
-    coloring = null
-    onMoveEnd()
-    if (coloredLch) rememberColor(coloredLch)
+  function colorDrag(): Drag | null {
+    const stops = selectedColors
+    if (!stops.length) return null
+    /** The colour last set, to remember when the drag ends. */
+    let last: Lch | null = null
+    return {
+      update(lch: Lch | null, a: number | null) {
+        if (lch) last = lch
+        return colorChanges(stops, lch, a)
+      },
+      end: () => last && rememberColor(last),
+    }
   }
 
   function onColorSet(lch: Lch | null, a: number | null) {
@@ -491,28 +521,15 @@ loop {
 
   // --- Easings
 
-  /** The easings being dragged, and the text their ranges index into. */
-  let easing: { sites: EaseSite[]; text: string } | null = null
-
   function easeChanges(sites: EaseSite[], src: string, value: string | null): Change[] {
     return sites.flatMap((s) => setEase(src, s, value) ?? [])
   }
 
-  function onEaseStart() {
-    if (!current() || !selectedEases.length) return
-    easing = { sites: selectedEases.map((e) => e.site), text }
-    dragging = [] // As for a drag of nodes: preview-scale renders, and the cursor leaves the selection alone.
-    doc.beginTransient()
-  }
-
-  function onEaseChange(value: string) {
-    if (easing) doc.transient(easeChanges(easing.sites, easing.text, value))
-  }
-
-  function onEaseEnd() {
-    if (!easing) return
-    easing = null
-    onMoveEnd()
+  function easeDrag(): Drag | null {
+    if (!selectedEases.length) return null
+    const sites = selectedEases.map((e) => e.site)
+    const src = text // The text the sites' ranges index into.
+    return { update: (value: string) => easeChanges(sites, src, value) }
   }
 
   function onEaseSet(value: string | null) {
@@ -548,57 +565,9 @@ loop {
     return nodes.flatMap(({ p, dec }) => movePoint(p, p.x + rx, p.y + ry, Math.max(decimals, dec)))
   }
 
-  /**
-   * A move that began while the analysis lagged behind the text (e.g. just after
-   * another drag or an edit). Its ranges can't be trusted yet, so it starts once
-   * the analysis catches up, replaying the latest move and the release if they came first.
-   */
-  let pendingMove: {
-    keys: NodeKey[]
-    move: [number, number, number] | null
-    ended: boolean
-  } | null = null
-
-  function onMoveStart(keys: NodeKey[]) {
-    dragging = null
-    if (!keys.length) return
-    if (!current()) {
-      pendingMove = { keys, move: null, ended: false }
-      return
-    }
-    pendingMove = null
-    dragging = moving(keys)
-    doc.beginTransient()
-  }
-
-  function flushPendingMove() {
-    if (!pendingMove || !current()) return
-    const p = pendingMove
-    pendingMove = null
-    onMoveStart(p.keys)
-    if (p.move) onMove(...p.move)
-    if (p.ended) onMoveEnd()
-  }
-
-  function onMove(dx: number, dy: number, decimals: number) {
-    if (pendingMove) {
-      pendingMove.move = [dx, dy, decimals]
-      return
-    }
-    if (!dragging) return
-    doc.transient(moveBy(dragging, dx, dy, decimals))
-  }
-
-  function onMoveEnd() {
-    if (pendingMove) {
-      pendingMove.ended = true
-      return
-    }
-    if (!dragging) return
-    doc.commitTransient()
-    dragging = null
-    clearTimeout(fullTimer)
-    if (analysis.ok) renderer.render(text, 1).then(show)
+  function nodeDrag(keys: NodeKey[]): Drag | null {
+    const nodes = moving(keys)
+    return nodes.length ? { update: (dx: number, dy: number, decimals: number) => moveBy(nodes, dx, dy, decimals) } : null
   }
 
   function onNudge(dx: number, dy: number) {
@@ -989,9 +958,9 @@ loop {
         nodes={selNodes}
         {pivot}
         onnodes={selectNodes}
-        onmovestart={onMoveStart}
-        onmove={onMove}
-        onmoveend={onMoveEnd}
+        onmovestart={(keys) => beginDrag(() => nodeDrag(keys))}
+        onmove={updateDrag}
+        onmoveend={endDrag}
         oninsert={onInsert}
         ondelete={onDelete}
         oncusp={onCusp}
@@ -1005,9 +974,9 @@ loop {
         selected={selStops}
         eases={selEases}
         onselect={selectStops}
-        onmovestart={onGradientMoveStart}
-        onmove={onGradientMove}
-        onmoveend={onGradientMoveEnd}
+        onmovestart={() => beginDrag(gradientDrag)}
+        onmove={updateDrag}
+        onmoveend={endDrag}
         onnudge={onGradientNudge}
         onclearease={() => onEaseSet(null)}
       />
@@ -1020,9 +989,9 @@ loop {
         label={first?.label ?? ''}
         from={first?.from ?? null}
         to={first?.to ?? null}
-        onstart={onEaseStart}
-        onchange={onEaseChange}
-        onend={onEaseEnd}
+        onstart={() => beginDrag(easeDrag)}
+        onchange={updateDrag}
+        onend={endDrag}
         onset={onEaseSet}
       />
     {:else if a.view === 'color'}
@@ -1030,9 +999,9 @@ loop {
         color={pickerColor}
         count={selectedColors.length}
         recent={recentColors}
-        onstart={onColorStart}
-        onchange={onColorChange}
-        onend={onColorEnd}
+        onstart={() => beginDrag(colorDrag)}
+        onchange={updateDrag}
+        onend={endDrag}
         onset={onColorSet}
       />
     {:else if a.view === 'elements'}
