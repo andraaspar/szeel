@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PathInfo, StopColor } from './types'
-  import type { Lcha } from './color'
+  import { css } from './color'
   import { fmtPrecision } from './format'
   import { gradientLinks, spanOf } from './edits'
   import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
@@ -78,15 +78,9 @@
     return !!path && spanOf(path.closed, t) !== null
   }
 
-  function css(lcha: Lcha | null) {
-    if (!lcha) return 'transparent'
-    const [l, c, h, a] = lcha
-    return `oklch(${l} ${c} ${h} / ${a})`
-  }
-
   /** A strip's background: its stops at their distances, blended as the renderer does (in OKLCH). */
   function strip(colors: StopColor[]) {
-    const stops = colors.filter((c) => c.lcha && c.d !== null).map((c) => `${css(c.lcha)} ${((c.d! / scale) * plot).toFixed(1)}px`)
+    const stops = colors.flatMap((c) => (c.lcha && c.d !== null ? [`${css(...c.lcha)} ${((c.d / scale) * plot).toFixed(1)}px`] : []))
     if (!stops.length) stops.push('transparent 0px')
     if (stops.length === 1) stops.push(stops[0])
     const list = stops.join(', ')
@@ -384,7 +378,7 @@
             class:bad={!c.lcha || c.d === null}
             style:left="{x(g.t) - HW / 2 + dx}px"
             style:top="{hy - HH / 2}px"
-            style:--fill={css(c.lcha)}
+            style:--fill={c.lcha ? css(...c.lcha) : 'transparent'}
             role="option"
             aria-selected={sel}
             tabindex="-1"
