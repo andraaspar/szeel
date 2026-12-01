@@ -2,7 +2,9 @@
   import { onMount } from 'svelte'
   import type { Analysis, PathInfo } from './types'
   import type { Rendered } from './renderer'
-  import { nodeKey, segmentStarts } from './edits'
+  import { segmentStarts } from './edits'
+  import { nodeKey } from './keys'
+  import type { NodeKey } from './keys'
 
   type Pt = { x: number; y: number }
 
@@ -24,17 +26,17 @@
     /** Paths selected for editing; only these are outlined. */
     paths: Set<number>
     /** Selected nodes, as `nodeKey`s, on selected paths. */
-    nodes: Set<string>
+    nodes: Set<NodeKey>
     /** The transformation centre, in scene coordinates. */
     pivot: Pt
-    onnodes: (nodes: Set<string>) => void
+    onnodes: (nodes: Set<NodeKey>) => void
     /** Starts moving these nodes; `onmove` gives the offset from where they were. */
-    onmovestart: (nodes: string[]) => void
+    onmovestart: (nodes: NodeKey[]) => void
     onmove: (dx: number, dy: number, decimals: number) => void
     onmoveend: () => void
     oninsert: (path: number, after: number, x: number, y: number) => void
-    ondelete: (nodes: string[]) => void
-    oncusp: (nodes: string[]) => void
+    ondelete: (nodes: NodeKey[]) => void
+    oncusp: (nodes: NodeKey[]) => void
     onnudge: (dx: number, dy: number) => void
     onpivot: (p: Pt) => void
     onescape: () => void
@@ -184,7 +186,7 @@
   )
 
   /** Every node of the selected paths. */
-  function allNodes(): string[] {
+  function allNodes(): NodeKey[] {
     return selected.flatMap(({ p, i }) => p.points.map((_, j) => nodeKey(i, j)))
   }
 
@@ -214,8 +216,8 @@
 
   type Gesture = { pointer: number } & (
     | { kind: 'pan'; x: number; y: number; tx: number; ty: number }
-    | { kind: 'move'; start: Pt; moved: boolean; /** Node to keep alone if this was a click. */ click: string | null }
-    | { kind: 'marquee'; a: Pt; b: Pt; mode: 'replace' | 'add' | 'remove'; base: Set<string>; moved: boolean }
+    | { kind: 'move'; start: Pt; moved: boolean; /** Node to keep alone if this was a click. */ click: NodeKey | null }
+    | { kind: 'marquee'; a: Pt; b: Pt; mode: 'replace' | 'add' | 'remove'; base: Set<NodeKey>; moved: boolean }
   )
   let gesture = $state.raw<Gesture | null>(null)
 
@@ -316,7 +318,7 @@
     return toScene(p.x, p.y)
   }
 
-  function inRect(a: Pt, b: Pt): string[] {
+  function inRect(a: Pt, b: Pt): NodeKey[] {
     const [x0, x1] = [Math.min(a.x, b.x), Math.max(a.x, b.x)]
     const [y0, y1] = [Math.min(a.y, b.y), Math.max(a.y, b.y)]
     return selected.flatMap(({ p, i }) =>

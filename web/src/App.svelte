@@ -25,7 +25,6 @@
   import {
     decimalsIn,
     deletePoint,
-    gradientEaseKey,
     gradientLinks,
     insertPoint,
     layoutChanges,
@@ -33,17 +32,14 @@
     movePoint,
     moveStops,
     newPath,
-    nodeKey,
-    parseKey,
-    parseEaseKey,
     pathAt,
     setEase,
     setStopColor,
-    stopEaseKey,
-    stopKey,
     toggleCusp,
   } from './lib/edits'
   import type { Change } from './lib/edits'
+  import { gradientEaseKey, nodeKey, parseEaseKey, parseNodeKey, parseStopKey, stopEaseKey, stopKey } from './lib/keys'
+  import type { EaseKey, NodeKey, StopKey } from './lib/keys'
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
@@ -124,11 +120,11 @@ loop {
   /** Paths selected for editing, by index in `analysis.paths`. */
   let selPaths = $state.raw(new Set<number>())
   /** Selected nodes of the selected paths, as `nodeKey`s. */
-  let selNodes = $state.raw(new Set<string>())
+  let selNodes = $state.raw(new Set<NodeKey>())
   /** Selected stops of the gradient path, as `stopKey`s. */
-  let selStops = $state.raw(new Set<string>())
+  let selStops = $state.raw(new Set<StopKey>())
   /** Selected easings of the gradient path, as `gradientEaseKey`s and `stopEaseKey`s. */
-  let selEases = $state.raw(new Set<string>())
+  let selEases = $state.raw(new Set<EaseKey>())
   /** Where the user put the transformation centre; null for the image centre. */
   let pivotAt = $state<{ x: number; y: number } | null>(null)
   let showOverlay = $state(true)
@@ -162,7 +158,7 @@ loop {
   const selectedColors = $derived.by(() => {
     const gs = analysis.paths[gradientPath]?.gradients ?? []
     return [...selStops]
-      .map(parseKey)
+      .map(parseStopKey)
       .sort((a, b) => a[0] - b[0] || a[1] - b[1])
       .flatMap(([g, st]) => gs[g]?.colors[st] ?? [])
   })
@@ -287,13 +283,13 @@ loop {
     const paths = [...selPaths].filter((i) => i < n)
     if (paths.length !== selPaths.size) selPaths = new Set(paths)
     const nodes = [...selNodes].filter((k) => {
-      const [i, j] = parseKey(k)
+      const [i, j] = parseNodeKey(k)
       return selPaths.has(i) && j < analysis.paths[i].points.length
     })
     if (nodes.length !== selNodes.size) selNodes = new Set(nodes)
     const gs = analysis.paths[gradientPath]?.gradients ?? []
     const stops = [...selStops].filter((k) => {
-      const [g, st] = parseKey(k)
+      const [g, st] = parseStopKey(k)
       return st < (gs[g]?.colors.length ?? 0)
     })
     if (stops.length !== selStops.size) selStops = new Set(stops)
@@ -313,8 +309,8 @@ loop {
     const j = analysis.paths[pi].points.findIndex((p) => pos >= p.node[0] && pos <= p.node[1])
     selPaths = new Set([pi])
     selNodes = new Set(j >= 0 ? [nodeKey(pi, j)] : [])
-    const stops: string[] = []
-    const eases: string[] = []
+    const stops: StopKey[] = []
+    const eases: EaseKey[] = []
     const inside = (r: [number, number] | null) => !!r && pos >= r[0] && pos <= r[1]
     analysis.paths[pi].gradients.forEach((g, gi) => {
       if (inside(g.er)) eases.push(gradientEaseKey(gi))
@@ -328,8 +324,8 @@ loop {
     revealElement(pi)
   }
 
-  function point(key: string): PointInfo | undefined {
-    const [i, j] = parseKey(key)
+  function point(key: NodeKey): PointInfo | undefined {
+    const [i, j] = parseNodeKey(key)
     return analysis.paths[i]?.points[j]
   }
 
@@ -342,26 +338,26 @@ loop {
       selStops = new Set()
       selEases = new Set()
     }
-    selNodes = new Set([...selNodes].filter((k) => paths.has(parseKey(k)[0])))
+    selNodes = new Set([...selNodes].filter((k) => paths.has(parseNodeKey(k)[0])))
     if (!current() || paths.size !== 1) return
     const p = analysis.paths[[...paths][0]]
     if (p) doc.select(p.name[0], p.name[1])
   }
 
-  function selectNodes(nodes: Set<string>) {
+  function selectNodes(nodes: Set<NodeKey>) {
     selNodes = nodes
     if (!current() || nodes.size !== 1) return
     const p = point([...nodes][0])
     if (p) doc.select(p.nr[0], p.nr[1])
   }
 
-  function selectStops(stops: Set<string>, eases: Set<string>) {
+  function selectStops(stops: Set<StopKey>, eases: Set<EaseKey>) {
     selStops = stops
     selEases = eases
     if (!current() || stops.size + eases.size !== 1) return
     const gs = analysis.paths[gradientPath]?.gradients ?? []
     if (stops.size) {
-      const [g, st] = parseKey([...stops][0])
+      const [g, st] = parseStopKey([...stops][0])
       const c = gs[g]?.colors[st]
       if (c) doc.select(c.node[0], c.node[1])
       return
@@ -391,7 +387,7 @@ loop {
     if (!path) return []
     const byGradient = new Map<number, number[]>()
     for (const k of selStops) {
-      const [gi, si] = parseKey(k)
+      const [gi, si] = parseStopKey(k)
       byGradient.set(gi, [...(byGradient.get(gi) ?? []), si])
     }
     return [...byGradient].flatMap(([gi, sis]) => {
@@ -537,7 +533,7 @@ loop {
     dec: number
   }
 
-  function moving(keys: string[]): Moving[] {
+  function moving(keys: NodeKey[]): Moving[] {
     return keys.flatMap((k) => {
       const p = point(k)
       return p ? [{ p, dec: Math.max(decimalsIn(text, p.xr), decimalsIn(text, p.yr)) }] : []
@@ -557,12 +553,12 @@ loop {
    * the analysis catches up, replaying the latest move and the release if they came first.
    */
   let pendingMove: {
-    keys: string[]
+    keys: NodeKey[]
     move: [number, number, number] | null
     ended: boolean
   } | null = null
 
-  function onMoveStart(keys: string[]) {
+  function onMoveStart(keys: NodeKey[]) {
     dragging = null
     if (!keys.length) return
     if (!current()) {
@@ -620,11 +616,11 @@ loop {
     selNodes = new Set([nodeKey(pi, after + 1)])
   }
 
-  function onDelete(keys: string[]) {
+  function onDelete(keys: NodeKey[]) {
     if (!current()) return
     const byPath = new Map<number, number[]>()
     for (const k of keys) {
-      const [i, j] = parseKey(k)
+      const [i, j] = parseNodeKey(k)
       if (analysis.paths[i]?.points[j]) byPath.set(i, [...(byPath.get(i) ?? []), j])
     }
     const changes: Change[] = []
@@ -640,7 +636,7 @@ loop {
     selNodes = new Set()
   }
 
-  function onCusp(keys: string[]) {
+  function onCusp(keys: NodeKey[]) {
     if (!current()) return
     const points = keys.map(point).filter((p): p is PointInfo => !!p)
     if (points.length) doc.apply(points.map(toggleCusp))

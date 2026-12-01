@@ -3,22 +3,16 @@ import {
   decimalsIn,
   deletePoint,
   fmt,
-  gradientEaseKey,
   gradientLinks,
   insertPoint,
   layoutChanges,
   moveGradient,
   movePoint,
   moveStops,
-  nodeKey,
-  parseEaseKey,
-  parseKey,
   pathAt,
   segmentStarts,
   setEase,
   setStopColor,
-  stopEaseKey,
-  stopKey,
   toggleCusp,
 } from './edits'
 import type { PathInfo, PointInfo } from './types'
@@ -410,21 +404,5 @@ describe('pathAt', () => {
   it('gives -1 outside every path', () => {
     expect(pathAt(ps, 0)).toBe(-1)
     expect(pathAt([], 0)).toBe(-1)
-  })
-})
-
-describe('keys', () => {
-  it('round-trips node and stop keys', () => {
-    expect(parseKey(nodeKey(3, 7))).toEqual([3, 7])
-    expect(parseKey(nodeKey(0, 0))).toEqual([0, 0])
-    expect(parseKey(stopKey(1, 12))).toEqual([1, 12])
-    expect(nodeKey(1, 2)).not.toBe(nodeKey(12, 0))
-  })
-
-  it('round-trips easing keys', () => {
-    expect(parseEaseKey(gradientEaseKey(2))).toEqual([2, null])
-    expect(parseEaseKey(stopEaseKey(2, 5))).toEqual([2, 5])
-    expect(parseEaseKey(stopEaseKey(0, 0))).toEqual([0, 0])
-    expect(gradientEaseKey(1)).not.toBe(stopEaseKey(1, 0))
   })
 })

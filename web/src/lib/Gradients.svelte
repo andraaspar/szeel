@@ -1,17 +1,19 @@
 <script lang="ts">
   import type { PathInfo, StopColor } from './types'
   import type { Lcha } from './color'
-  import { gradientEaseKey, gradientLinks, stopEaseKey, stopKey } from './edits'
+  import { gradientLinks } from './edits'
+  import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
+  import type { EaseKey, StopKey } from './keys'
   import { easingOf, easingPath } from './easing'
 
   interface Props {
     /** The path whose gradients to show; null shows nothing. */
     path: PathInfo | null
     /** Selected stops, as `stopKey`s. */
-    selected: Set<string>
+    selected: Set<StopKey>
     /** Selected easings, as `gradientEaseKey`s and `stopEaseKey`s. */
-    eases: Set<string>
-    onselect: (stops: Set<string>, eases: Set<string>) => void
+    eases: Set<EaseKey>
+    onselect: (stops: Set<StopKey>, eases: Set<EaseKey>) => void
     /**
      * A drag of the selected stops starts, moves, and ends. A move shifts the
      * gradients holding them by `dt` along `t` and the stops themselves by `dd`
@@ -133,7 +135,7 @@
   // --- Pointer handling
 
   /** What a click with no drag does on release: keep only this stop or easing selected, or drop it. */
-  type Click = { kind: 'stop' | 'ease'; key: string }
+  type Click = { kind: 'stop'; key: StopKey } | { kind: 'ease'; key: EaseKey }
 
   type Gesture = {
     pointer: number
@@ -146,7 +148,7 @@
   }
   let gesture: Gesture | null = null
 
-  const none = () => new Set<string>()
+  const none = <K,>() => new Set<K>()
 
   function grab(e: PointerEvent, click: Click | null, drags = true) {
     host.setPointerCapture(e.pointerId)
@@ -175,7 +177,7 @@
   }
 
   /** Clicking an easing's marker selects that easing, for the Easing view. */
-  function onEaseDown(e: PointerEvent, key: string) {
+  function onEaseDown(e: PointerEvent, key: EaseKey) {
     if (e.button !== 0) return
     e.stopPropagation()
     e.preventDefault()
@@ -250,9 +252,9 @@
     if (g.click) {
       // Clicking the only thing selected deselects it; one of several keeps it alone.
       const alone = selected.size + eases.size === 1
-      const only = alone ? none() : new Set([g.click.key])
-      if (g.click.kind === 'stop') onselect(only, none())
-      else onselect(none(), only)
+      const c = g.click
+      if (c.kind === 'stop') onselect(alone ? none() : new Set([c.key]), none())
+      else onselect(none(), alone ? none() : new Set([c.key]))
     }
   }
 

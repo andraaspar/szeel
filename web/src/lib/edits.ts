@@ -145,11 +145,6 @@ export function layoutChanges(from: string, to: string): Change[] | null {
   }
 }
 
-/** Names stop `s` of gradient `g` of a path, for sets of selected stops. */
-export function stopKey(g: number, s: number): string {
-  return `${g}:${s}`
-}
-
 /**
  * Moves gradient `g` of `path` to `t`, kept where the path has gradients
  * (on a `loop`, on the side it is on) and written with `decimals` decimals.
@@ -159,16 +154,6 @@ export function moveGradient(path: PathInfo, g: GradientInfo, t: number, decimal
   let [lo, hi] = [0, 4 - ulp]
   if (path.closed) [lo, hi] = g.t < 2.5 ? [1, 2 - ulp] : [3, 4 - ulp]
   return { from: g.tr[0], to: g.tr[1], insert: fmt(Math.min(hi, Math.max(lo, t)), decimals) }
-}
-
-/** Names node `j` of path `path`, for sets of selected nodes. */
-export function nodeKey(path: number, j: number): string {
-  return `${path}:${j}`
-}
-
-export function parseKey(key: string): [number, number] {
-  const [p, j] = key.split(':')
-  return [Number(p), Number(j)]
 }
 
 /** The number of decimals a coordinate is written with. */
@@ -255,22 +240,6 @@ export function setEase(text: string, site: EaseSite, value: string | null): Cha
   const entry = `ease=${kdlString(value)}`
   if (site.er) return text.slice(site.er[0], site.er[1]) === entry ? null : { from: site.er[0], to: site.er[1], insert: entry }
   return { from: site.ea, to: site.ea, insert: ` ${entry}` }
-}
-
-/** Names the easing of gradient `g` of a path into the next gradient, for sets of selected easings. */
-export function gradientEaseKey(g: number): string {
-  return `g:${g}`
-}
-
-/** Names the easing from stop `s` of gradient `g` into the next stop. */
-export function stopEaseKey(g: number, s: number): string {
-  return `s:${g}:${s}`
-}
-
-/** Reads back an easing key: the gradient, and the stop (null for the gradient's own easing). */
-export function parseEaseKey(key: string): [number, number | null] {
-  const [kind, g, s] = key.split(':')
-  return [Number(g), kind === 's' ? Number(s) : null]
 }
 
 /** A gradient's easing into the next gradient along `t`, in the loop of `t` they share. */
