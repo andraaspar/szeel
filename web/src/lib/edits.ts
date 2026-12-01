@@ -245,6 +245,12 @@ function kdlString(v: string): string {
   return /^[a-z][a-z-]*$/.test(v) && !KDL_RESERVED.has(v) ? v : JSON.stringify(v)
 }
 
+/** Whether an `ease=…` is there but its value isn't a string. */
+export const easeNotString = (s: EaseSite) => s.er !== null && s.ease === null
+
+/** An easing as the user sees it: its value, or why it has none. */
+export const easeText = (s: EaseSite) => s.ease ?? (s.er ? 'not a string' : 'no (linear)')
+
 /**
  * Sets the easing of a `gradient` or `stop` to `value`, or removes it for
  * `no` (linear, the default) or null. Null if nothing changes.

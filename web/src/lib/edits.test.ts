@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   decimalsIn,
+  easeNotString,
+  easeText,
   deletePoint,
   gradientLinks,
   gradientSpans,
@@ -16,7 +18,7 @@ import {
   spanOf,
   toggleCusp,
 } from './edits'
-import type { PathInfo, PointInfo } from './types'
+import type { EaseSite, PathInfo, PointInfo } from './types'
 import { applyChanges, at, gradient, paths, point, stop } from './test-util'
 
 describe('movePoint and toggleCusp', () => {
@@ -417,5 +419,18 @@ describe('moveGradient off the sides of a loop', () => {
     expect(at(2.2)).toBe('1.99')
     expect(at(2.5)).toBe('3.99')
     expect(at(2.8)).toBe('3.99')
+  })
+})
+
+describe('easeNotString and easeText', () => {
+  const site = (ease: string | null, er: [number, number] | null): EaseSite => ({ ease, er, ea: 0 })
+
+  it('tells an ease that is a string, missing, or not a string', () => {
+    expect(easeNotString(site('ease-in', [0, 12]))).toBe(false)
+    expect(easeNotString(site(null, null))).toBe(false)
+    expect(easeNotString(site(null, [0, 6]))).toBe(true)
+    expect(easeText(site('ease-in', [0, 12]))).toBe('ease-in')
+    expect(easeText(site(null, null))).toBe('no (linear)')
+    expect(easeText(site(null, [0, 6]))).toBe('not a string')
   })
 })

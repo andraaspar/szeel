@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { PathInfo, StopColor } from './types'
+  import type { EaseSite, PathInfo, StopColor } from './types'
   import { css } from './color'
   import { fmtPrecision } from './format'
-  import { gradientLinks, spanOf } from './edits'
+  import { easeNotString, easeText, gradientLinks, spanOf } from './edits'
   import { gradientEaseKey, stopEaseKey, stopKey } from './keys'
   import type { EaseKey, StopKey } from './keys'
   import { easingOf, easingPath } from './easing'
@@ -120,9 +120,9 @@
   }
 
   /** How an easing's marker looks: its glyph, whether it is linear, and whether it is invalid. */
-  function marker(value: string | null, er: unknown) {
-    const e = easingOf(value)
-    const bad = !e || (er !== null && value === null)
+  function marker(site: EaseSite) {
+    const e = easingOf(site.ease)
+    const bad = !e || easeNotString(site)
     return { d: e ? easingPath(e, 2.5, 2.5, EM - 5, EM - 5, 16) : '', linear: !bad && e?.kind === 'linear', bad }
   }
 
@@ -317,7 +317,7 @@
     {#each links as l (l.g)}
       {@const key = gradientEaseKey(l.g)}
       {@const g = path.gradients[l.g]}
-      {@const m = marker(g.ease, g.er)}
+      {@const m = marker(g)}
       {@const sel = eases.has(key)}
       {#each l.segs as [a, b]}
         <div class="link" class:sel class:on={!m.linear} style:left="{x(a)}px" style:width="{x(b) - x(a)}px" style:top="{LANE}px"></div>
@@ -332,7 +332,7 @@
         role="option"
         aria-selected={sel}
         tabindex="-1"
-        title="easing from gradient {g.t} to gradient {path.gradients[l.next].t}: {g.ease ?? (g.er ? 'not a string' : 'no (linear)')}"
+        title="easing from gradient {g.t} to gradient {path.gradients[l.next].t}: {easeText(g)}"
         onpointerdown={(e) => onEaseDown(e, key)}
       >
         <svg width={EM} height={EM} aria-hidden="true"><path d={m.d} /></svg>
@@ -350,7 +350,7 @@
         ></div>
         {#each stopEases(g.colors) as { c, si, top, bottom, my } (si)}
           {@const key = stopEaseKey(gi, si)}
-          {@const m = marker(c.ease, c.er)}
+          {@const m = marker(c)}
           {@const sel = eases.has(key)}
           {@const ex = x(g.t) - HW / 2 - EM / 2 - 4}
           <div class="bracket" class:sel class:on={!m.linear} style:left="{ex}px" style:top="{top}px" style:height="{bottom - top}px"></div>
@@ -364,7 +364,7 @@
             role="option"
             aria-selected={sel}
             tabindex="-1"
-            title="easing from stop {si} to stop {si + 1}: {c.ease ?? (c.er ? 'not a string' : 'no (linear)')}"
+            title="easing from stop {si} to stop {si + 1}: {easeText(c)}"
             onpointerdown={(e) => onEaseDown(e, key)}
           >
             <svg width={EM} height={EM} aria-hidden="true"><path d={m.d} /></svg>

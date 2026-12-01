@@ -24,6 +24,7 @@
   import type { Rendered } from './lib/renderer'
   import {
     decimalsIn,
+    easeNotString,
     deletePoint,
     gradientLinks,
     insertPoint,
@@ -1014,7 +1015,7 @@ loop {
       {@const first = selectedEases[0]}
       <EasingEditor
         value={first?.site.ease ?? null}
-        notString={!!first && first.site.er !== null && first.site.ease === null}
+        notString={!!first && easeNotString(first.site)}
         count={selectedEases.length}
         label={first?.label ?? ''}
         from={first?.from ?? null}
