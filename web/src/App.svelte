@@ -33,15 +33,16 @@
     movePoint,
     moveStops,
     newPath,
-    pathAt,
     setEase,
     setStopColor,
     toggleCusp,
   } from './lib/edits'
   import type { Change } from './lib/edits'
   import { fmt, LCHA_DECIMALS } from './lib/format'
-  import { gradientEaseKey, nodeKey, parseEaseKey, parseNodeKey, parseStopKey, stopEaseKey, stopKey } from './lib/keys'
+  import { nodeKey, parseEaseKey, parseNodeKey, parseStopKey } from './lib/keys'
   import type { EaseKey, NodeKey, StopKey } from './lib/keys'
+  import { atCursor, EMPTY_SEL, escape, gradientPathOf, prune, withNodes, withPaths, withStops } from './lib/selection'
+  import type { Sel } from './lib/selection'
   import { SceneDoc } from './lib/doc'
   import { closeArea, defaultLayout, mergeArea, mergeSides, parseLayout, resizeSplit, setView, splitArea } from './lib/layout'
   import type { AreaNode, Dir, LayoutNode, Side, ViewKind } from './lib/layout'
@@ -119,14 +120,8 @@ loop {
   let savedText = $state<string | null>('')
   let analysis = $state<Analysis>(EMPTY)
   let rendered = $state<Rendered | null>(null)
-  /** Paths selected for editing, by index in `analysis.paths`. */
-  let selPaths = $state.raw(new Set<number>())
-  /** Selected nodes of the selected paths, as `nodeKey`s. */
-  let selNodes = $state.raw(new Set<NodeKey>())
-  /** Selected stops of the gradient path, as `stopKey`s. */
-  let selStops = $state.raw(new Set<StopKey>())
-  /** Selected easings of the gradient path, as `gradientEaseKey`s and `stopEaseKey`s. */
-  let selEases = $state.raw(new Set<EaseKey>())
+  /** The paths selected for editing, and their selected nodes, stops and easings. */
+  let sel = $state.raw<Sel>(EMPTY_SEL)
   /** Where the user put the transformation centre; null for the image centre. */
   let pivotAt = $state<{ x: number; y: number } | null>(null)
   let showOverlay = $state(true)
@@ -152,14 +147,11 @@ loop {
   const dirty = $derived(savedText !== text)
   const pivot = $derived(pivotAt ?? { x: analysis.width / 2, y: analysis.height / 2 })
   /** The path the gradient panel shows: the first selected one. */
-  const gradientPath = $derived.by(() => {
-    const i = Math.min(...[...selPaths].filter((i) => i < analysis.paths.length))
-    return Number.isFinite(i) ? i : -1
-  })
+  const gradientPath = $derived(gradientPathOf(sel, analysis))
   /** The selected stops, in file order. */
   const selectedColors = $derived.by(() => {
     const gs = analysis.paths[gradientPath]?.gradients ?? []
-    return [...selStops]
+    return [...sel.stops]
       .map(parseStopKey)
       .sort((a, b) => a[0] - b[0] || a[1] - b[1])
       .flatMap(([g, st]) => gs[g]?.colors[st] ?? [])
@@ -180,7 +172,7 @@ loop {
     const path = analysis.paths[gradientPath]
     if (!path) return []
     const links = gradientLinks(path)
-    return [...selEases]
+    return [...sel.eases]
       .map(parseEaseKey)
       .sort((a, b) => a[0] - b[0] || (a[1] ?? -1) - (b[1] ?? -1))
       .flatMap(([gi, si]): EaseTarget[] => {
@@ -221,7 +213,8 @@ loop {
     shownSeq = seq
     analysis = a
     analyzed = t
-    keepValidSelection()
+    selectAdded()
+    sel = prune(sel, analysis)
     requestRender()
     flushPendingDrag()
   }
@@ -267,60 +260,23 @@ loop {
     store(DRAFT_KEY, { text, path: filePath, name: fileName } satisfies Draft)
   }
 
-  /** Drops selected paths and nodes the scene no longer has. */
-  function keepValidSelection() {
-    if (selectWhenAnalyzed !== null) {
-      const i = analysis.paths.findIndex((p) => p.name[0] === selectWhenAnalyzed)
-      selectWhenAnalyzed = null
-      if (i >= 0) {
-        selectPaths(new Set([i]))
-        revealElement(i)
-        return
-      }
-    }
-    const n = analysis.paths.length
-    const paths = [...selPaths].filter((i) => i < n)
-    if (paths.length !== selPaths.size) selPaths = new Set(paths)
-    const nodes = [...selNodes].filter((k) => {
-      const [i, j] = parseNodeKey(k)
-      return selPaths.has(i) && j < analysis.paths[i].points.length
-    })
-    if (nodes.length !== selNodes.size) selNodes = new Set(nodes)
-    const gs = analysis.paths[gradientPath]?.gradients ?? []
-    const stops = [...selStops].filter((k) => {
-      const [g, st] = parseStopKey(k)
-      return st < (gs[g]?.colors.length ?? 0)
-    })
-    if (stops.length !== selStops.size) selStops = new Set(stops)
-    const links = analysis.paths[gradientPath] ? gradientLinks(analysis.paths[gradientPath]) : []
-    const eases = [...selEases].filter((k) => {
-      const [g, st] = parseEaseKey(k)
-      return st === null ? links.some((l) => l.g === g) : st + 1 < (gs[g]?.colors.length ?? 0)
-    })
-    if (eases.length !== selEases.size) selEases = new Set(eases)
+  /** Selects a path just added, once the analysis has it. */
+  function selectAdded() {
+    if (selectWhenAnalyzed === null) return
+    const i = analysis.paths.findIndex((p) => p.name[0] === selectWhenAnalyzed)
+    selectWhenAnalyzed = null
+    if (i < 0) return
+    selectPaths(new Set([i]))
+    revealElement(i)
   }
 
-  /** The user put the cursor somewhere in the code: select the path (and node) it is in. */
+  /** The user put the cursor somewhere in the code: select the path (and node, stop or easing) it is in. */
   function onCursor(pos: number) {
     if (busy() || !current()) return
-    const pi = pathAt(analysis.paths, pos)
-    if (pi < 0) return
-    const j = analysis.paths[pi].points.findIndex((p) => pos >= p.node[0] && pos <= p.node[1])
-    selPaths = new Set([pi])
-    selNodes = new Set(j >= 0 ? [nodeKey(pi, j)] : [])
-    const stops: StopKey[] = []
-    const eases: EaseKey[] = []
-    const inside = (r: [number, number] | null) => !!r && pos >= r[0] && pos <= r[1]
-    analysis.paths[pi].gradients.forEach((g, gi) => {
-      if (inside(g.er)) eases.push(gradientEaseKey(gi))
-      g.colors.forEach((c, si) => {
-        if (inside(c.node)) stops.push(stopKey(gi, si))
-        if (inside(c.er) && si + 1 < g.colors.length) eases.push(stopEaseKey(gi, si))
-      })
-    })
-    selStops = new Set(stops)
-    selEases = new Set(eases)
-    revealElement(pi)
+    const next = atCursor(sel, analysis, pos)
+    if (!next) return
+    sel = next
+    revealElement([...next.paths][0])
   }
 
   function point(key: NodeKey): PointInfo | undefined {
@@ -331,28 +287,21 @@ loop {
   // --- Selection
 
   function selectPaths(paths: Set<number>) {
-    const before = gradientPath
-    selPaths = paths
-    if (gradientPath !== before) {
-      selStops = new Set()
-      selEases = new Set()
-    }
-    selNodes = new Set([...selNodes].filter((k) => paths.has(parseNodeKey(k)[0])))
+    sel = withPaths(sel, paths, analysis)
     if (!current() || paths.size !== 1) return
     const p = analysis.paths[[...paths][0]]
     if (p) doc.select(p.name[0], p.name[1])
   }
 
   function selectNodes(nodes: Set<NodeKey>) {
-    selNodes = nodes
+    sel = withNodes(sel, nodes)
     if (!current() || nodes.size !== 1) return
     const p = point([...nodes][0])
     if (p) doc.select(p.nr[0], p.nr[1])
   }
 
   function selectStops(stops: Set<StopKey>, eases: Set<EaseKey>) {
-    selStops = stops
-    selEases = eases
+    sel = withStops(sel, stops, eases)
     if (!current() || stops.size + eases.size !== 1) return
     const gs = analysis.paths[gradientPath]?.gradients ?? []
     if (stops.size) {
@@ -442,7 +391,7 @@ loop {
     const path = analysis.paths[gradientPath]
     if (!path) return []
     const byGradient = new Map<number, number[]>()
-    for (const k of selStops) {
+    for (const k of sel.stops) {
       const [gi, si] = parseStopKey(k)
       byGradient.set(gi, [...(byGradient.get(gi) ?? []), si])
     }
@@ -539,8 +488,7 @@ loop {
   }
 
   function onEscape() {
-    if (selNodes.size) selNodes = new Set()
-    else selPaths = new Set()
+    sel = escape(sel, analysis)
   }
 
   // --- Preview interactions
@@ -572,7 +520,7 @@ loop {
 
   function onNudge(dx: number, dy: number) {
     if (!current()) return
-    const keys = selNodes.size ? [...selNodes] : [...selPaths].flatMap((i) => analysis.paths[i]?.points.map((_, j) => nodeKey(i, j)) ?? [])
+    const keys = sel.nodes.size ? [...sel.nodes] : [...sel.paths].flatMap((i) => analysis.paths[i]?.points.map((_, j) => nodeKey(i, j)) ?? [])
     const nodes = moving(keys)
     if (nodes.length) doc.apply(moveBy(nodes, dx, dy, 0))
   }
@@ -583,7 +531,7 @@ loop {
     const at = change.from + change.insert.indexOf('node')
     doc.apply([change])
     doc.select(at, at + 4)
-    selNodes = new Set([nodeKey(pi, after + 1)])
+    sel = withNodes(sel, new Set([nodeKey(pi, after + 1)]))
   }
 
   function onDelete(keys: NodeKey[]) {
@@ -603,7 +551,7 @@ loop {
     if (refused) flash('A path needs at least 2 nodes')
     if (!changes.length) return
     doc.apply(changes)
-    selNodes = new Set()
+    sel = withNodes(sel, EMPTY_SEL.nodes)
   }
 
   function onCusp(keys: NodeKey[]) {
@@ -658,8 +606,7 @@ loop {
     untitledName = name
     savedText = saved
     lastFullMs = 0
-    selPaths = new Set()
-    selNodes = new Set()
+    sel = EMPTY_SEL
     pivotAt = null
     doc.load(t)
     if (fit) queueMicrotask(() => allPreviews().forEach((p) => p.fit()))
@@ -954,8 +901,8 @@ loop {
         {rendered}
         stale={!analysis.ok}
         {showOverlay}
-        paths={selPaths}
-        nodes={selNodes}
+        paths={sel.paths}
+        nodes={sel.nodes}
         {pivot}
         onnodes={selectNodes}
         onmovestart={(keys) => beginDrag(() => nodeDrag(keys))}
@@ -971,8 +918,8 @@ loop {
     {:else if a.view === 'gradients'}
       <Gradients
         path={analysis.paths[gradientPath] ?? null}
-        selected={selStops}
-        eases={selEases}
+        selected={sel.stops}
+        eases={sel.eases}
         onselect={selectStops}
         onmovestart={() => beginDrag(gradientDrag)}
         onmove={updateDrag}
@@ -1005,7 +952,7 @@ loop {
         onset={onColorSet}
       />
     {:else if a.view === 'elements'}
-      <Elements bind:this={elementLists[a.id]} elements={analysis.elements} selected={selPaths} onselect={selectPaths} />
+      <Elements bind:this={elementLists[a.id]} elements={analysis.elements} selected={sel.paths} onselect={selectPaths} />
     {:else}
       <Problems
         {analysis}
