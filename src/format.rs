@@ -45,7 +45,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 /// `src` printed with all formatting and comments removed, for comparing
 /// what two sources mean.
 fn normalized(src: &str) -> Result<String, KdlError> {
-    let mut doc: KdlDocument = src.parse()?;
+    // The same parser as `parse::parse`, whatever features of `kdl` are on.
+    let mut doc = KdlDocument::parse_v2(src)?;
     doc.autoformat_no_comments();
     Ok(doc.to_string())
 }
@@ -99,7 +100,9 @@ fn lex(src: &str) -> Vec<Token<'_>> {
                 ';' => out.push(Token::Semicolon),
                 '\\' => out.push(Token::Continue),
                 _ => {
-                    i = word_end(src, i);
+                    // Always move on, even where a word cannot start (which
+                    // the parse check then rejects), so lexing never stalls.
+                    i = word_end(src, i).max(start + c.len_utf8());
                     out.push(Token::Word(&src[start..i]));
                     continue;
                 }
@@ -300,7 +303,15 @@ impl Printer {
 
 #[cfg(test)]
 mod tests {
-    use super::format;
+    use super::*;
+
+    /// `lex` only sees text that parses, but it must not stall on anything.
+    #[test]
+    fn lexing_always_ends() {
+        assert_eq!(lex("a /b"), [Token::Word("a"), Token::Word("/"), Token::Word("b")]);
+        assert_eq!(lex("/"), [Token::Word("/")]);
+        assert!(matches!(format("node 1 /2"), Err(FormatError::Syntax(_))));
+    }
 
     #[test]
     fn expands_compact_blocks() {

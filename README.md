@@ -146,7 +146,8 @@ still works front to back internally, so it can skip whatever is hidden.)
   Elements inside `defs` are only drawn where they are used.
 - **Limits.** Counting every `use` and mask in full, a file may draw at most
   1,000,000 paths, and groups, masks and `use`s may nest at most 64 levels
-  deep.
+  deep. The image may have at most 100 million pixels (10000 × 10000), also
+  when exported at a larger scale from the editor.
 
 See `examples/mask.kdl` and `examples/reuse.kdl`.
 

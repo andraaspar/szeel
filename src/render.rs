@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -35,8 +35,7 @@ pub struct PreparedPath {
 }
 
 impl PreparedPath {
-    fn new(def: &PathDef, cubics: &[Cubic]) -> PreparedPath {
-        let paint = Paint::new(def.closed, &def.gradients);
+    fn new(def: &PathDef, cubics: &[Cubic], paint: Paint) -> PreparedPath {
         let poly = Polyline::from_cubics(cubics, def.closed);
         let extent = paint.extent();
         PreparedPath {
@@ -230,8 +229,10 @@ enum Node {
 }
 
 struct PPath {
-    /// The Bézier segments, if computed up front to find the reach.
-    cubics: Option<Vec<Cubic>>,
+    /// What the geometry is made from, until it is made: the paint and the
+    /// Bézier segments (computed up front to find the reach). `None` for a
+    /// path that paints nothing.
+    parts: Mutex<Option<(Paint, Vec<Cubic>)>>,
     /// Flattened geometry, made on the first tile that needs it.
     geom: OnceLock<Option<PreparedPath>>,
     mask: Option<MaskId>,
@@ -243,7 +244,7 @@ impl PPath {
     fn new(def: &PathDef) -> PPath {
         let paint = Paint::new(def.closed, &def.gradients);
         let none = PPath {
-            cubics: None,
+            parts: Mutex::new(None),
             geom: OnceLock::new(),
             mask: None,
             reach: Reach::NONE,
@@ -261,7 +262,7 @@ impl PPath {
                 b.add(p[0] as f32, p[1] as f32);
             }
             return PPath {
-                cubics: Some(cubics),
+                parts: Mutex::new(Some((paint, cubics))),
                 reach: Reach::Box(b.grow(e)),
                 ..none
             };
@@ -271,7 +272,7 @@ impl PPath {
         {
             // A filled shape: if the loop is simple, a pixel outside its bbox
             // always finds its closest point on the outer side.
-            let geom = PreparedPath::new(def, &cubics);
+            let geom = PreparedPath::new(def, &cubics, paint);
             let area = geom.poly.signed_area2();
             let outer = if area > 0.0 {
                 left
@@ -291,6 +292,7 @@ impl PPath {
             };
         }
         PPath {
+            parts: Mutex::new(Some((paint, cubics))),
             reach: Reach::All,
             ..none
         }
@@ -348,7 +350,7 @@ impl<'s> Prepared<'s> {
             .collect();
         let cm = |m: Option<MaskId>| m.map(|m| canon[m as usize]);
 
-        let mut paths: Vec<PPath> = scene.paths.iter().map(PPath::new).collect();
+        let mut paths: Vec<PPath> = scene.paths.par_iter().map(PPath::new).collect();
         let mut reach = ReachMemo {
             scene,
             own: paths.iter().map(|p| p.reach).collect(),
@@ -463,14 +465,10 @@ impl<'s> Prepared<'s> {
         pp.geom
             .get_or_init(|| {
                 let def = &self.scene.paths[p as usize];
-                let cubics = match &pp.cubics {
-                    Some(c) => c,
-                    None if def.gradients.is_empty() => return None,
-                    None => &def.cubics()?,
-                };
+                let (paint, cubics) = pp.parts.lock().unwrap().take()?;
                 #[cfg(test)]
                 self.stats.prepared.fetch_add(1, Relaxed);
-                Some(PreparedPath::new(def, cubics))
+                Some(PreparedPath::new(def, &cubics, paint))
             })
             .as_ref()
     }

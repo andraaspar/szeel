@@ -157,15 +157,20 @@ fn open_runs(pts: &[P], cusp: &[bool]) -> Vec<Cubic> {
     out
 }
 
+/// Largest velocity, as in METAFONT and MetaPost: without it, a path that
+/// doubles back on itself gets control points many chord lengths away.
+const MAX_VELOCITY: f64 = 4.0;
+
 /// Hobby's velocity function for tension 1: the control point distance divided
-/// by the chord length.
+/// by the chord length, at most [`MAX_VELOCITY`].
 fn velocity(theta: f64, phi: f64) -> f64 {
     let (st, ct) = theta.sin_cos();
     let (sp, cp) = phi.sin_cos();
     let sqrt5 = 5f64.sqrt();
     let num = 2.0 + std::f64::consts::SQRT_2 * (st - sp / 16.0) * (sp - st / 16.0) * (ct - cp);
     let den = 3.0 * (1.0 + 0.5 * (sqrt5 - 1.0) * ct + 0.5 * (3.0 - sqrt5) * cp);
-    num / den
+    // `den` reaches 0 when both angles reach π; `min` also maps NaN to the cap.
+    (num / den).min(MAX_VELOCITY)
 }
 
 /// Thomas algorithm. `a[0]` and `c[last]` are ignored.
@@ -222,10 +227,12 @@ fn gauss(mut m: Vec<Vec<f64>>) -> Vec<f64> {
             .max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))
             .unwrap();
         m.swap(col, piv);
-        for row in col + 1..n {
-            let f = m[row][col] / m[col][col];
-            for k in col..=n {
-                m[row][k] -= f * m[col][k];
+        let (top, bottom) = m.split_at_mut(col + 1);
+        let pivot = &top[col];
+        for row in bottom {
+            let f = row[col] / pivot[col];
+            for (x, p) in row[col..].iter_mut().zip(&pivot[col..]) {
+                *x -= f * p;
             }
         }
     }
@@ -315,6 +322,27 @@ mod tests {
             }
         }
     }
+    /// Where a path doubles back, θ and φ near π make the velocity's
+    /// denominator vanish; METAFONT caps it at 4 chord lengths.
+    #[test]
+    fn velocity_is_capped() {
+        assert_eq!(velocity(std::f64::consts::PI, std::f64::consts::PI), MAX_VELOCITY);
+        let arm = |c: &Cubic| {
+            let chord = (c[3][0] - c[0][0]).hypot(c[3][1] - c[0][1]);
+            let a = (c[1][0] - c[0][0]).hypot(c[1][1] - c[0][1]);
+            let b = (c[2][0] - c[3][0]).hypot(c[2][1] - c[3][1]);
+            a.max(b) / chord
+        };
+        // Out and nearly straight back: uncapped, an arm of ~60 chords.
+        let open = hobby(&[[0.0, 0.0], [1.0, 0.0], [0.95, 0.0]], false);
+        // A loop with a hairpin: uncapped, an arm of over 300 chords.
+        let a = 179f64.to_radians();
+        let closed = hobby(&[[0.0, 0.0], [1.0, 0.0], [1.0 + 9.9 * a.cos(), 9.9 * a.sin()], [0.5, -0.01]], true);
+        for c in open.iter().chain(&closed) {
+            assert!(arm(c) <= MAX_VELOCITY + 1e-9, "{c:?}: {}", arm(c));
+        }
+    }
+
     #[test]
     fn cusps_split_the_path() {
         let pts = [[0.0, 0.0], [10.0, 10.0], [20.0, 0.0], [30.0, 10.0]];

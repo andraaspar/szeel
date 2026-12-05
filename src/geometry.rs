@@ -285,8 +285,16 @@ impl Polyline {
         let s = (sg.s0 + u * sg.len) / self.length.max(f32::MIN_POSITIVE);
         let s = s.clamp(0.0, 1.0);
         let t = if cross > 0.0 {
+            // A tiny `s` can round `t` up to 4: that is 0 on an open path's
+            // ring of `t`, and 3 on a closed path's right side.
             let t = 4.0 - s;
-            if t >= 4.0 { 3.0 } else { t }
+            if t < 4.0 {
+                t
+            } else if self.closed {
+                3.0
+            } else {
+                0.0
+            }
         } else {
             let t = 1.0 + s;
             if t >= 2.0 && self.closed { 1.0 } else { t }
@@ -529,6 +537,15 @@ mod tests {
         assert!(close(h.t, 1.2), "{h:?}");
         let h = p.hit(2.0, 1.0, &c);
         assert!(close(h.t, 3.8), "{h:?}");
+    }
+
+    #[test]
+    fn right_side_wraps_to_zero_on_open_paths() {
+        let p = line();
+        // Just past the start on the right: `4 - s` rounds to 4, which is
+        // the right side's start (0), not its end (3).
+        let h = p.hit(1e-6, 1.0, &all(&p));
+        assert_eq!(h.t, 0.0, "{h:?}");
     }
 
     #[test]

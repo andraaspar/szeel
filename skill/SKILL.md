@@ -245,8 +245,8 @@ use "shape" {
 - An `id` must be unique and defined before any `use` of it. Everything inside
   `defs` is drawn only where it is used. Because later elements are in front,
   a highlight painted over a shape can use that shape's `id` as its mask.
-- Limits: at most 1,000,000 paths drawn in total, counting every `use`, and at
-  most 64 levels of nesting.
+- Limits: at most 1,000,000 paths drawn in total, counting every `use`, at
+  most 64 levels of nesting, and at most 100 million pixels in the image.
 - Nodes on the same line need `;` between them (`} path {` is a syntax error).
   When generating, join sibling nodes with newlines.
 - A mask shape must be **solid with an antialiased edge**:

@@ -9,7 +9,7 @@
 mod analyze;
 
 use std::fs;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -20,8 +20,10 @@ use tauri::{AppHandle, Emitter, State};
 
 /// Parses a scene and outlines its paths.
 #[tauri::command]
-async fn analyze(src: String) -> analyze::Analysis {
-    analyze::analyze(&src)
+async fn analyze(src: String) -> Result<analyze::Analysis, String> {
+    tauri::async_runtime::spawn_blocking(move || analyze::analyze(&src))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Renders a scene at `scale` times its size. Returns straight RGBA bytes,
@@ -32,7 +34,7 @@ async fn analyze(src: String) -> analyze::Analysis {
 async fn render(src: String, scale: f64) -> Result<Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
-        let Some(scene) = analyze::scene(&src, scale) else {
+        let Ok(scene) = analyze::scene(&src, scale) else {
             return Vec::new();
         };
         let canvas = szeel::render::render(&scene);
@@ -58,7 +60,7 @@ async fn render(src: String, scale: f64) -> Result<Response, String> {
 #[tauri::command]
 async fn export_png(src: String, scale: f64, path: PathBuf) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let scene = analyze::scene(&src, scale).ok_or("The scene has errors")?;
+        let scene = analyze::scene(&src, scale)?;
         let canvas = szeel::render::render(&scene);
         let file = fs::File::create(&path).map_err(|e| e.to_string())?;
         canvas.write_png(BufWriter::new(file)).map_err(|e| e.to_string())
@@ -79,21 +81,44 @@ fn read_text(path: PathBuf) -> Result<String, String> {
 }
 
 /// Writes `text` to `path` through a temporary file in the same directory,
-/// so a crash mid-write never leaves a truncated scene behind.
+/// so a crash or power cut mid-write never leaves a truncated scene behind.
+/// If `path` is a symlink, the file it points to is replaced, not the link.
 #[tauri::command]
 fn write_text(path: PathBuf, text: String) -> Result<(), String> {
-    let name = path.file_name().ok_or("Not a file path")?.to_string_lossy();
+    write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // `canonicalize` fails for a file that doesn't exist yet: write it as named.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("Not a file path"))?
+        .to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.szeel-tmp"));
-    let result = fs::write(&tmp, text).and_then(|()| {
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
         if let Ok(meta) = fs::metadata(&path) {
-            fs::set_permissions(&tmp, meta.permissions())?;
+            file.set_permissions(meta.permissions())?;
         }
+        // On disk before the rename, or a power cut could leave the new name
+        // pointing at an empty file.
+        file.sync_all()?;
+        drop(file);
         fs::rename(&tmp, &path)
-    });
+    })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+        return result;
     }
-    result.map_err(|e| e.to_string())
+    // Make the rename itself durable (best effort; not possible everywhere).
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+        && let Ok(d) = fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 /// The scene file named on the command line, if any.
@@ -124,7 +149,7 @@ fn watch(path: Option<PathBuf>, app: AppHandle, state: State<Watch>) -> Result<(
         if matches!(ev.kind, EventKind::Access(_)) {
             return;
         }
-        if ev.paths.iter().any(|p| *p == target) {
+        if ev.paths.contains(&target) {
             let _ = app.emit("file-changed", &target);
         }
     })
@@ -150,4 +175,31 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running the szeel editor");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_replaces_and_follows_symlinks() {
+        let dir = std::env::temp_dir().join(format!("szeel-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("scene.kdl");
+        write_atomic(&real, b"one").unwrap();
+        write_atomic(&real, b"two").unwrap();
+        assert_eq!(fs::read_to_string(&real).unwrap(), "two");
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.kdl");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            write_atomic(&link, b"three").unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(fs::read_to_string(&real).unwrap(), "three");
+        }
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.iter().all(|n| !n.to_string_lossy().ends_with(".szeel-tmp")), "{names:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

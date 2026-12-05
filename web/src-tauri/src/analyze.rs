@@ -16,7 +16,9 @@ use serde::Serialize;
 
 use szeel::geometry::Polyline;
 use szeel::hobby::{Cubic, hobby_cusps};
-use szeel::parse::{Scene, ease_value, parse};
+use szeel::parse::{
+    MAX_DIMENSION, MAX_PIXELS, Scene, distinct_points, ease_value, gradient_t, parse, parse_document,
+};
 
 /// Maps byte offsets in a UTF-8 string to UTF-16 offsets.
 struct Offsets {
@@ -208,14 +210,15 @@ pub fn analyze(src: &str) -> Analysis {
         paths: Vec::new(),
         elements: Vec::new(),
     };
-    match parse(src) {
+    match KdlDocument::parse_v2(src) {
         Err(e) => {
             for d in e.diagnostics {
                 let message = d.message.unwrap_or_else(|| "syntax error".into());
                 out.diagnostics.push(diagnostic(&off, d.severity, message, d.label, d.help, d.span));
             }
         }
-        Ok(parsed) => {
+        Ok(doc) => {
+            let parsed = parse_document(&doc);
             for d in parsed.diagnostics {
                 out.diagnostics.push(diagnostic(&off, d.severity, d.message, d.label, d.help, d.span));
             }
@@ -223,26 +226,24 @@ pub fn analyze(src: &str) -> Analysis {
                 out.ok = true;
                 out.width = scene.width;
                 out.height = scene.height;
+            } else if let Some(img) = doc.get("image") {
+                let num = |k: &str| img.get(k).and_then(|v| v.as_integer()).unwrap_or(0);
+                out.width = num("width").clamp(0, u32::MAX as i128) as u32;
+                out.height = num("height").clamp(0, u32::MAX as i128) as u32;
             }
             // The scene has failed or not; outline whatever paths there are,
             // so the overlay keeps working while the text has semantic errors.
-            if let Ok(doc) = KdlDocument::parse_v2(src) {
-                if !out.ok {
-                    if let Some(img) = doc.get("image") {
-                        let num = |k: &str| img.get(k).and_then(|v| v.as_integer()).unwrap_or(0);
-                        out.width = num("width").clamp(0, u32::MAX as i128) as u32;
-                        out.height = num("height").clamp(0, u32::MAX as i128) as u32;
-                    }
-                }
-                out.elements = outline(&doc, "draw", &off, &mut out.paths);
-            }
+            out.elements = outline(&doc, "draw", &off, &mut out.paths);
         }
     }
     out
 }
 
+/// A finite number (`#nan` and `#inf` would reach the UI as `null`).
 fn number(v: &kdl::KdlValue) -> Option<f64> {
-    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+    v.as_float()
+        .or_else(|| v.as_integer().map(|i| i as f64))
+        .filter(|x| x.is_finite())
 }
 
 /// Collects the paths under `doc` into `out`, and returns its elements.
@@ -317,7 +318,7 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
         .filter_map(|g| {
             let te = g.entries().iter().find(|e| e.name().is_none())?;
             let t = number(te.value())?;
-            let ray = poly.as_ref().and_then(|p| p.ray(t as f32));
+            let ray = gradient_t(t, closed).zip(poly.as_ref()).and_then(|(t, p)| p.ray(t));
             let stop_nodes: Vec<&KdlNode> = g
                 .children()
                 .map(|d| d.nodes())
@@ -373,36 +374,32 @@ fn path_info(node: &KdlNode, role: &'static str, off: &Offsets) -> PathInfo {
     }
 }
 
+/// The curve through the points, as the renderer draws it.
 fn cubics(points: &[Point], closed: bool) -> Vec<Cubic> {
-    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(points.len());
-    let mut cusps: Vec<bool> = Vec::with_capacity(points.len());
-    for p in points {
-        let xy = [p.x, p.y];
-        if !xy.iter().all(|c| c.is_finite()) {
-            continue;
-        }
-        if pts.last() == Some(&xy) {
-            *cusps.last_mut().unwrap() |= p.cusp;
-        } else {
-            pts.push(xy);
-            cusps.push(p.cusp);
-        }
+    let xy: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
+    let cusp: Vec<bool> = points.iter().map(|p| p.cusp).collect();
+    match distinct_points(&xy, &cusp, closed) {
+        Some((pts, cusps)) => hobby_cusps(&pts, &cusps, closed),
+        None => Vec::new(),
     }
-    if closed && pts.len() > 1 && pts.first() == pts.last() {
-        pts.pop();
-        let c = cusps.pop().unwrap();
-        cusps[0] |= c;
-    }
-    if pts.len() < 2 {
-        return Vec::new();
-    }
-    hobby_cusps(&pts, &cusps, closed)
 }
 
-/// Scales a scene's geometry and gradient distances by `s`.
-fn scale(scene: &mut Scene, s: f64) {
-    scene.width = ((scene.width as f64 * s).round() as u32).max(1);
-    scene.height = ((scene.height as f64 * s).round() as u32).max(1);
+/// Scales a scene's geometry and gradient distances by `s`, if the image
+/// stays within szeel's size limits.
+fn scale(scene: &mut Scene, s: f64) -> Result<(), String> {
+    if !(s.is_finite() && s > 0.0) {
+        return Err(format!("Cannot scale by {s}"));
+    }
+    let size = |n: u32| (n as f64 * s).round().max(1.0);
+    let (w, h) = (size(scene.width), size(scene.height));
+    if w > MAX_DIMENSION as f64 || h > MAX_DIMENSION as f64 || w * h > MAX_PIXELS as f64 {
+        return Err(format!(
+            "At {s}× the image would be {w} × {h} pixels, more than {} million",
+            MAX_PIXELS / 1_000_000
+        ));
+    }
+    scene.width = w as u32;
+    scene.height = h as u32;
     for p in &mut scene.paths {
         for pt in &mut p.points {
             pt[0] *= s;
@@ -414,15 +411,19 @@ fn scale(scene: &mut Scene, s: f64) {
             }
         }
     }
+    Ok(())
 }
 
-/// Parses `src` and scales it by `scale_by`; `None` if it has errors.
-pub fn scene(src: &str, scale_by: f64) -> Option<Scene> {
-    let mut scene = parse(src).ok()?.scene?;
+/// Parses `src` and scales it by `scale_by`, or says why it cannot.
+pub fn scene(src: &str, scale_by: f64) -> Result<Scene, String> {
+    let mut scene = parse(src)
+        .ok()
+        .and_then(|p| p.scene)
+        .ok_or("The scene has errors")?;
     if scale_by != 1.0 {
-        scale(&mut scene, scale_by);
+        scale(&mut scene, scale_by)?;
     }
-    Some(scene)
+    Ok(scene)
 }
 
 #[cfg(test)]
@@ -526,6 +527,35 @@ mod tests {
         let messages: Vec<_> = a["diagnostics"].as_array().unwrap().iter().map(|d| &d["message"]).collect();
         assert!(messages.contains(&&g["error"]), "{messages:?}");
         assert!(messages.contains(&&c[0]["error"]), "{messages:?}");
+    }
+
+    #[test]
+    fn non_finite_numbers_are_skipped() {
+        let src = "image width=10 height=10\npath {\n    node 0 0\n    node #nan 1\n    node 5 #inf\n    node 9 9\n    gradient #nan { stop 0 0 0 0; }\n}\n";
+        let a = serde_json::to_value(analyze(src)).unwrap();
+        let p = &a["paths"][0];
+        assert_eq!(p["points"].as_array().unwrap().len(), 2);
+        assert_eq!(p["curves"].as_array().unwrap().len(), 1);
+        assert!(p["gradients"].as_array().unwrap().is_empty());
+    }
+
+    /// A gradient's marker sits where the renderer puts it, even for a `t`
+    /// that `f32` would round onto the other side.
+    #[test]
+    fn gradient_marker_stays_on_its_side() {
+        let src = "image width=10 height=10\nloop {\n    node 0 0\n    node 9 0\n    node 9 9\n    gradient 1.99999999999 { stop 0 0 0 0; }\n}\n";
+        let a = serde_json::to_value(analyze(src)).unwrap();
+        assert!(a["paths"][0]["gradients"][0]["origin"].is_array());
+    }
+
+    #[test]
+    fn scaling_respects_the_size_limits() {
+        let src = "image width=10000 height=5000\npath { node 0 0; node 9 9; gradient 0 { stop 0 0 0 0; } }\n";
+        let s = scene(src, 1.4).unwrap();
+        assert_eq!((s.width, s.height), (14000, 7000));
+        assert!(scene(src, 2.0).unwrap_err().contains("more than 100 million"));
+        assert!(scene(src, 0.0).is_err() && scene(src, f64::NAN).is_err());
+        assert_eq!(scene("image width=1 height=1\nbad", 1.0).unwrap_err(), "The scene has errors");
     }
 
     #[test]

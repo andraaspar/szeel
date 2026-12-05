@@ -15,6 +15,10 @@ use crate::hobby::{Cubic, hobby_cusps};
 /// Largest width or height accepted (the PNG limit).
 pub const MAX_DIMENSION: u32 = i32::MAX as u32;
 
+/// Most pixels an image may have. Rendering holds 16 bytes per pixel, so
+/// this is 1.6 GB.
+pub const MAX_PIXELS: u64 = 100_000_000;
+
 /// Most paths the image may draw, counting every `use` and mask in full.
 pub const MAX_COST: u64 = 1_000_000;
 
@@ -79,28 +83,55 @@ pub struct PathDef {
     pub span: SourceSpan,
 }
 
+/// Points without repeats (and, on a closed path, without a last point
+/// equal to the first), with their cusp flags, or `None` if fewer than 2
+/// remain. A repeated point is a cusp if any of its copies is; a point with
+/// no flag in `cusps` is not one.
+pub fn distinct_points(
+    points: &[[f64; 2]],
+    cusps: &[bool],
+    closed: bool,
+) -> Option<(Vec<[f64; 2]>, Vec<bool>)> {
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    let mut flags: Vec<bool> = Vec::with_capacity(points.len());
+    for (k, &p) in points.iter().enumerate() {
+        let cusp = cusps.get(k).copied().unwrap_or(false);
+        if pts.last() == Some(&p) {
+            *flags.last_mut().unwrap() |= cusp;
+        } else {
+            pts.push(p);
+            flags.push(cusp);
+        }
+    }
+    if closed && pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+        let c = flags.pop().unwrap();
+        flags[0] |= c;
+    }
+    (pts.len() >= 2).then_some((pts, flags))
+}
+
+/// A gradient's `t` as stored, or `None` if a path of this kind has no side
+/// there: `[0, 4)` on an open path, `[1, 2)` or `[3, 4)` on a closed one.
+///
+/// Converting to `f32` can round a `t` just below the end of its range up to
+/// the end, which would put it on the other side (or past the end); such a
+/// `t` becomes the largest `f32` still inside.
+pub fn gradient_t(t: f64, closed: bool) -> Option<f32> {
+    let end: f32 = match t {
+        _ if !closed && (0.0..4.0).contains(&t) => 4.0,
+        _ if closed && (1.0..2.0).contains(&t) => 2.0,
+        _ if closed && (3.0..4.0).contains(&t) => 4.0,
+        _ => return None,
+    };
+    let t = t as f32;
+    Some(if t < end { t } else { end.next_down() })
+}
+
 impl PathDef {
-    /// The points without repeats (and, on a closed path, without a last
-    /// point equal to the first), with their cusp flags, or `None` if fewer
-    /// than 2 remain. A repeated point is a cusp if any of its copies is.
+    /// [`distinct_points`] of this path.
     pub fn distinct_points(&self) -> Option<(Vec<[f64; 2]>, Vec<bool>)> {
-        let mut pts: Vec<[f64; 2]> = Vec::with_capacity(self.points.len());
-        let mut cusps: Vec<bool> = Vec::with_capacity(self.points.len());
-        for (k, &p) in self.points.iter().enumerate() {
-            let cusp = self.cusps.get(k).copied().unwrap_or(false);
-            if pts.last() == Some(&p) {
-                *cusps.last_mut().unwrap() |= cusp;
-            } else {
-                pts.push(p);
-                cusps.push(cusp);
-            }
-        }
-        if self.closed && pts.len() > 1 && pts.first() == pts.last() {
-            pts.pop();
-            let c = cusps.pop().unwrap();
-            cusps[0] |= c;
-        }
-        (pts.len() >= 2).then_some((pts, cusps))
+        distinct_points(&self.points, &self.cusps, self.closed)
     }
 
     /// The curve through the points, or `None` if fewer than 2 distinct
@@ -227,15 +258,20 @@ pub struct Parsed {
 /// Parses a scene. Syntax errors are returned as the `kdl` crate's own
 /// diagnostic; everything else is reported through [`Parsed::diagnostics`].
 pub fn parse(src: &str) -> Result<Parsed, kdl::KdlError> {
-    let doc = KdlDocument::parse_v2(src)?;
+    Ok(parse_document(&KdlDocument::parse_v2(src)?))
+}
+
+/// Reads a scene from a KDL document that has already been parsed (as KDL
+/// v2), like [`parse`].
+pub fn parse_document(doc: &KdlDocument) -> Parsed {
     let mut p = Parser::default();
-    let scene = p.document(&doc);
+    let scene = p.document(doc);
     let failed = p.diags.iter().any(|d| d.severity == Severity::Error);
     p.diags.sort_by_key(|d| d.span.offset());
-    Ok(Parsed {
+    Parsed {
         scene: if failed { None } else { scene },
         diagnostics: p.diags,
-    })
+    }
 }
 
 /// Expanded size of an element: how many paths drawing it takes, and how deep
@@ -492,7 +528,21 @@ impl Parser {
         self.check_entries(node, 0, 0, &["width", "height"])?;
         let w = self.dimension(node, "width");
         let h = self.dimension(node, "height");
-        Ok((w?, h?))
+        let (w, h) = (w?, h?);
+        let pixels = u64::from(w) * u64::from(h);
+        if pixels > MAX_PIXELS {
+            return Err(self.err(
+                Diag::error(
+                    node.name().span(),
+                    format!(
+                        "the image is too large: {w} × {h} is {pixels} pixels, more than {} million",
+                        MAX_PIXELS / 1_000_000
+                    ),
+                )
+                .label("too many pixels"),
+            ));
+        }
+        Ok((w, h))
     }
 
     fn dimension(&mut self, node: &KdlNode, key: &str) -> R<u32> {
@@ -945,8 +995,8 @@ impl Parser {
             ));
         }
         let span = args[0].span();
-        if closed {
-            if !((1.0..2.0).contains(&t) || (3.0..4.0).contains(&t)) {
+        let Some(t) = gradient_t(t, closed) else {
+            if closed {
                 self.diags.push(
                     Diag::warning(
                         span,
@@ -956,13 +1006,12 @@ impl Parser {
                 );
                 return Ok(None);
             }
-        } else if !(0.0..4.0).contains(&t) {
             return Err(self.err(
                 Diag::error(span, "on an open path, `t` must be in [0, 4)").label("out of range"),
             ));
-        }
+        };
         Ok(Some(Gradient {
-            t: t as f32,
+            t,
             stops: stops.into_iter().map(|(s, _)| s).collect(),
             easing: easing?,
         }))
@@ -1407,6 +1456,36 @@ loop {
             errors("image width=5 height=5\npath { node 0 0; node 1 1; gradient 1 }"),
             ["a gradient needs at least one stop"]
         );
+    }
+
+    #[test]
+    fn image_pixel_limit() {
+        ok("image width=10000 height=10000\n");
+        assert_eq!(
+            errors("image width=10000 height=10001\n"),
+            ["the image is too large: 10000 × 10001 is 100010000 pixels, more than 100 million"]
+        );
+        assert_eq!(errors("image width=2147483647 height=2147483647\n").len(), 1);
+    }
+
+    /// A `t` that rounds up to the end of its range in `f32` stays inside it.
+    #[test]
+    fn gradient_t_stays_on_its_side() {
+        let t = |s: &str, closed: bool| {
+            let kind = if closed { "loop" } else { "path" };
+            let scene = ok(&src(&format!(
+                "{kind} {{ node 0 0; node 9 0; node 9 9; gradient {s} {{ stop 0 0 0 0; }} }}"
+            )));
+            scene.paths[0].gradients[0].t
+        };
+        assert_eq!(t("1.99999999999", true), 2.0f32.next_down());
+        assert_eq!(t("3.99999999999", true), 4.0f32.next_down());
+        assert_eq!(t("3.99999999999", false), 4.0f32.next_down());
+        assert_eq!(t("1.5", true), 1.5);
+        assert_eq!(gradient_t(2.0, true), None);
+        assert_eq!(gradient_t(0.5, true), None);
+        assert_eq!(gradient_t(4.0, false), None);
+        assert_eq!(gradient_t(-0.0, false), Some(0.0));
     }
 
     #[test]
